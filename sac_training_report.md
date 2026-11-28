@@ -1,6 +1,6 @@
 # SAC training on 1 cube: results and next steps
 
-Status as of 2026-11-25. Plan steps 5 ("training, quick version") and 6 ("training, MAPLE version") in [maple_adaptation_plan.md](maple_adaptation_plan.md).
+Status as of 2026-11-28. Plan steps 5 ("training, quick version") and 6 ("training, MAPLE version") in [maple_adaptation_plan.md](maple_adaptation_plan.md).
 
 ## Summary
 
@@ -8,7 +8,8 @@ Status as of 2026-11-25. Plan steps 5 ("training, quick version") and 6 ("traini
 - **Why the environment mattered.** A scripted oracle (`check_oracle.py`: perfect parameters, no learning) solved only 89/100 random tasks and 19/20 of the evaluation tasks before the fixes. That is an upper bound for any learned policy. Of the 11 failed oracle episodes, 10 were correct placements that the success predicate did not count because a finger still touched the cube, and 1 was a cube that spawned out of the arm's reach.
 - **Number of parallel environments.** The same progression was run with 4 and with 8 environments: 0% at the start, 70% (4) and 55% (8) after the affordance score was changed, and 100% in both after the environment fixes. With 8 environments the same 100k steps took about 30% less wall time (8,584 s instead of 12,233 s). See [Effect of the number of parallel environments](#effect-of-the-number-of-parallel-environments).
 - **How we got here.** After Run 3 (70%), the hypothesis was that primitive-level changes would close the gap to full-task success. Changing primitives and `env.py` together dropped success to 35% (Run 4). Each change was then tested on its own (B: Reach, C: Open, D: both) and all stayed at exactly the baseline's 70%, so the primitive-level checks were not what mattered. The next question was whether the environment capped what any policy can achieve, which led to the oracle and to the two environment fixes. See [How we got here](#how-we-got-here-from-primitive-changes-to-the-oracle).
-- **4 cubes with fixed goals (Runs 7–11).** A new variant, `fixed_goals`, gives every cube its own fixed destination and random start positions. The oracle solves it (100/100), but no run has learned it: **0% evaluation success in all five runs.** In Runs 7 and 8 (100k and 500k steps) the policy never chose `reach` and alternated `grasp` and `open`. Three changes were then tested one after another, each for 100k steps: a reach snap to the goal (Run 9), a curriculum in which training episodes start with only 1–4 cubes left to place (Run 10), and a port of MAPLE's hybrid policy and trainer with a separate entropy for the primitive choice (Run 11). None of them reached evaluation success. Run 10 is the only run with a clear trend: the share of `reach` rose to 0.46 in the last training logs and 11% of the (partly easier) training episodes were solved, so it may simply be too short. See [Four cubes with fixed goals](#four-cubes-with-fixed-goals-runs-711).
+- **4 cubes with fixed goals (Runs 7–11).** A new variant, `fixed_goals`, gives every cube its own fixed destination and random start positions. The oracle solves it (100/100), but no run has learned it: **0% evaluation success in all five runs.** In Runs 7 and 8 (100k and 500k steps) the policy never chose `reach` and alternated `grasp` and `open`. Three changes were then tested one after another, each for 100k steps: a reach snap to the goal (Run 9), a curriculum in which training episodes start with only 1–4 cubes left to place (Run 10), and a port of MAPLE's hybrid policy and trainer with a separate entropy for the primitive choice (Run 11). None of them reached evaluation success. Run 10 is the only run with a clear trend: the share of `reach` rose to 0.46 in the last training logs and 11% of the (partly easier) training episodes were solved, so it may simply be too short. See [Four cubes with fixed goals](#four-cubes-with-fixed-goals-runs-711). A diagnosis of the Run 11 policy after training showed that its critic rates "reach onto the exact goal" *below* `open` in held states: the successful sequence was almost never in the replay buffer.
+- **Hybrid SAC on 1 cube (Runs 12–15).** To separate trainer problems from 4-cube problems, the hybrid trainer was run on the 1-cube task that SB3 solves. With MAPLE's entropy schedule and reward scale 1 (Run 12), it reached **0% evaluation success in 100k steps**; training success only began at about 95k. With reward scale 5 (Run 13) it reached **50% evaluation success at 10k steps**, faster than any earlier run, then collapsed: the forced high-entropy phase drove `alpha_s` from 1 to 46 and the mean Q-value to about 1,800, and grasp success fell from 0.84 to 0.16. Shortening the high-entropy phase to 10k steps (Run 14) kept the critic stable, but the policy then stopped finishing episodes (training success 65% at 13k, 3% at 20k): the entropy bonus in the critic target acted as a reward for staying alive. **With the entropy term removed from the critic target (Run 15), the hybrid trainer reached 100% evaluation success at 25k steps and held it at every evaluation up to 50k**, with the optimal episode length of 3. SB3 needed 65k steps. All three failures came from the entropy bonus in the critic target, not from the hybrid policy structure. See [Hybrid SAC on one cube](#hybrid-sac-on-one-cube-runs-1215).
 - **Primitive modifications (B, C, D, Run 4).** Reach verification (B), the Open held-object check (C) and their combination (D) all finished at 70%, and a larger combined implementation (Run 4) reached only 35%. These runs used the old environment, so their negative result applies to it. The original `primitives.py`, `env.py` and `check_primitives.py` were restored from commit `5cd8bda`.
 - **Caveats.** One training seed and 20 evaluation episodes. With 20/20 successes the 95% lower confidence bound is about 84%. Confirm with more evaluation seeds and additional training seeds before claiming a perfect result (see [Next steps](#next-steps)).
 
@@ -846,6 +847,37 @@ Each part has its own entropy temperature with its own target (`alpha_s`, `alpha
 - **The Q-values were unstable.** The mean predicted Q rose to 59–72 between about 29k and 53k steps and fell back to 0.12 at the end, while real returns stayed negative. This looks like a phase of value overestimation and should be checked before the next hybrid run.
 - **The run was slow.** At 6.0 h it took more than three times as long as Run 10 for the same number of steps. Whether the drop to 4.7 fps comes from the trainer or from machine load is not known.
 
+#### Diagnosis after the run
+
+Two checks on the saved checkpoints, run after training (diagnostic scripts, not part of the repo).
+
+**1. What the final policy does.** `final.pt`, deterministic, evaluation seeds 10001–10004. Every episode is the same 20-step loop:
+
+```
+held=None        pi=[0.84 0.07 0.09] -> grasp   r=+0.27
+held=cube_green  pi=[0.04 0.24 0.72] -> open    r=-0.27   (reach head aims 5.1 cm from the goal)
+... 10 times ... return ≈ 0
+```
+
+Grasps always succeed. With a cube held, the task policy picks `open` with p = 0.72–0.81 and `reach` with only 0.14–0.24, and the reach head aims 5–8 cm from the goal, outside the 3 cm snap.
+
+**2. What the critic believes.** 12 states with one cube held (evaluation seeds 10000–10011, one grasp each by hand), min of the two Q networks:
+
+| Checkpoint | Reach head → goal | Q(open) | Q(reach @ head) | Q(reach @ exact goal) | States with Q(goal) > Q(open) |
+|---|---:|---:|---:|---:|---:|
+| 25k | 13.0 cm | +59.0 | +58.5 | +57.7 | 0/12 |
+| 50k | 10.4 cm | +83.9 | +83.4 | +82.5 | 0/12 |
+| 75k | 9.5 cm | +19.2 | +18.7 | +17.4 | 0/12 |
+| final | 5.1 cm | +0.66 | +0.42 | **−0.15** | 1/12 |
+
+- **The critic rates the correct action lowest.** Reaching onto the exact goal, which snaps and lets the next `open` place the cube, is valued below both `open` and the reach head's own target. The actor follows the critic's gradient, so nothing pulls the reach head into the snap zone. The head moved from 13 to 5 cm only along the slope of the affordance penalty.
+- **Why the critic never learned it.**
+  1. **The entropy bonus swamped the targets for the first 50k steps.** With the primitive-entropy target at 0.97 · ln 3, close to the maximum, `alpha_s` rose to 1.5. Each step's soft-Q target then contains about `alpha_s · H_s` ≈ 1.6 of entropy bonus, which bootstrapping through time-limit truncations accumulates toward 1.6 / (1 − 0.99) ≈ 160. The task differences between primitives are below 1, under 1% of the regression target. This is the overestimation phase noted above.
+  2. **The targets then moved.** When `alpha_s` fell to 0.35 at 50k, Q drained from 84 to 0.7 over the remaining 50k steps.
+  3. **Parameter exploration collapsed.** After 50k, `alpha_p` fell to 0.004 (`entropy_p` = −4), so reach targets became a narrow distribution 5–10 cm from the goal, and new "snap → open → placed" transitions practically stopped.
+  4. **The loop is a safe local optimum.** Grasp + open nets about 0; a missed reach costs λ(1 − aff) ≈ −0.2 to −0.5, and the next `open` undoes its shaping gain.
+- **Correction to point 2 of the summary below.** About 25% of the training episodes had k = 1, which pays the +10 after a single placement, and training success was still 0–2%. The run failed at single placements, not only at the long horizon. Runs 12 and 13 test this on the 1-cube task.
+
 ### Summary of Runs 7–11
 
 | Run | Change (cumulative from Run 9 on) | Steps | Eval success | `chosen_reach` at the end of training | Training success at the end |
@@ -861,17 +893,218 @@ Each part has its own entropy temperature with its own target (`alpha_s`, `alpha
 What the five runs show together:
 
 1. **The primitives are not the bottleneck.** The oracle solves 100/100 tasks with the same primitives, and `success_open` is 1.0 in every run. Failed grasps (about 40–50% in Runs 9–11) and failed reaches (about 30% in Run 11) come from the targets the policy chooses, not from the primitives.
-2. **The bottleneck is the long-horizon credit assignment.** A placement is worth about +1 out of a +14 episode, and the +10 is only paid after four correct `grasp → reach → open` sequences. Every change that made the signal easier to find helped a little (snap: `reach` comes back; curriculum: some episodes are solved), but none made the full task reachable within 100k steps.
+2. **The bottleneck is the long-horizon credit assignment** (for Run 11, see the correction in [its diagnosis](#diagnosis-after-the-run): the hybrid trainer also failed at single placements). A placement is worth about +1 out of a +14 episode, and the +10 is only paid after four correct `grasp → reach → open` sequences. Every change that made the signal easier to find helped a little (snap: `reach` comes back; curriculum: some episodes are solved), but none made the full task reachable within 100k steps.
 3. **The curriculum is the most promising lever so far**, because it is the only one with a rising trend in training at the end of the run.
 
 ### Next experiments for 4 cubes
 
 In this order, one change at a time:
 
-1. **Run 10 for longer (300–500k steps)**, with success logged per k. This checks whether the trend continues into the 4-cube evaluation, and is the cheapest test.
-2. **A lower affordance weight λ (0.1–0.2)**, so that a random reach costs about −0.07 to −0.13 instead of −0.66.
-3. **Check the Q-value overestimation in the hybrid trainer** before combining it with a longer curriculum run.
-4. **Oracle demonstrations in the replay buffer** (changes the claim from "learned from scratch").
+*Updated after Runs 12–15.* The Q-value overestimation of item 3 in the earlier list has been checked and explained (see [Hybrid SAC on one cube](#hybrid-sac-on-one-cube-runs-1215)). The order is now:
+
+1. ~~**Make the hybrid trainer stable on 1 cube first.**~~ Done: Run 15 (no entropy term in the critic target) reached 100% at 25k.
+2. **4 cubes with the fixed trainer, without demonstrations** (Run 16, in progress, see [Run 16](#run-16-4-cubes-with-the-fixed-trainer-in-progress)). Run 11 used the broken trainer, so it is not a valid from-scratch baseline. This run is that baseline, and it decides whether item 3 is needed.
+3. **Oracle demonstrations in the replay buffer, RLPD-style** (Ball et al. 2023): a separate demonstration buffer filled by `check_oracle.py`'s `oracle_step` through `env.step()`, 50% of every batch drawn from it, and LayerNorm in the critic. Proposed with **single-placement demonstrations** (k = 1 episodes), so that RL still has to learn to chain the four placements. This changes the claim from "learned from scratch" to "RL from demonstrations"; a behaviour-cloning baseline on the same demonstrations is needed to show what RL adds. If it is not enough, add Nair et al.'s (2018) Q-filtered behaviour-cloning term to the actor loss.
+4. **If Run 16 is close but too slow:** a longer 4-cube curriculum run (200k+ steps), possibly with the step count `n_steps / max_steps` in the observation.
+5. **A lower affordance weight λ (0.1–0.2)** remains an option, so that a random reach costs about −0.07 to −0.13 instead of −0.66.
+
+Why demonstrations were proposed rather than more tuning (written before Runs 14–15; Run 16 tests whether it still holds with the fixed trainer): across Runs 7–11 (about 900k primitive steps), no 4-cube episode was solved, even in training, and the Run 11 critic rates the correct reach below `open` because it never saw it succeed. A better-tuned critic learns faster from the transitions it gets, but does not create the missing ones. The literature points the same way: Nair et al. (2018) could not solve placing 6 blocks with RL and hindsight relabelling alone, and Li et al. (2020) report that curricula fail with plain MLP policies because nothing transfers from one object to the next.
+
+## Hybrid SAC on one cube (Runs 12–15)
+
+Status: **solved.** With reward scale 5, a 10k-step high-entropy phase and no entropy term in the critic target (Run 15), the hybrid trainer reaches 100% evaluation success at 25k steps. Runs 12–14 each failed through a different effect of the entropy bonus in the critic target.
+
+Purpose: Run 11 failed on 4 cubes, and its diagnosis showed it also failed at single placements. SB3 SAC solves the 1-cube `random` task (Runs 5 and 6: 100% at 65k), so running the hybrid trainer on exactly that task separates problems of the trainer from problems of the 4-cube task.
+
+### Run 12: hybrid SAC, 1 cube, Run 11 settings
+
+Run directory: `runs/run12_hybrid_1cube` (with `config.json`) · Script: `train_hybrid.py` · 100k steps, 4 environments, `random` variant, no curriculum, seed 0 · Wall time about 2.0 h (fps 28 at the start, 13.7 at the end) · Code: as in commit `279213b` (before the reward-scale option)
+
+```bash
+python youbot_pnp/scripts/train_hybrid.py --cubes 1 --variant random --envs 4 --steps 100000 --name run12_hybrid_1cube
+```
+
+#### Result
+
+Means over each window of the TensorBoard log:
+
+| Steps | Training success | `chosen_reach` | `success_grasp` | `aff` | `q_mean` | `alpha_s` | `entropy_p` |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0–10k | 0.1% | 0.31 | 0.04 | 0.15 | 14 | 0.75 | 2.68 |
+| 10–20k | 0.3% | 0.28 | 0.38 | 0.38 | 29 | 1.08 | 1.37 |
+| 20–30k | 0.1% | 0.27 | 0.54 | 0.43 | 48 | 1.44 | −0.02 |
+| 30–50k | 0.05% | 0.28 | 0.56 | 0.42 | 72 | 1.55 | 0.00 |
+| 50–60k | 0% | 0.16 | 0.88 | 0.75 | 68 | 0.51 | −3.19 |
+| 60–90k | 0.4% | 0.13 | 0.96 | 0.86 | 27 | 0.39 | −3.99 |
+| 90–100k | 7.6% | 0.25 | 0.96 | 0.91 | 12 | 0.39 | −4.00 |
+
+| Final metric (100k) | Value |
+|---|---:|
+| Evaluation success | **0%** at every evaluation |
+| Mean evaluation reward | 0.33 (from 55k on: 0.20–0.35) |
+| Mean episode length | 5 (the limit) |
+| Last training log: `rollout/success_rate` | **21%** (rising from 0–1% at 85–90k) |
+| Last training log: `chosen_reach` | 0.31 |
+
+- **It learned, but very late.** Training success rose from 0–1% at 85–90k to 3% at 93k, 10% at 97k and 21% at 100k, together with `chosen_reach` (0.16 → 0.31). The evaluation did not show it yet.
+- **The parameters were learned; the primitive choice was not.** On 12 held states, the final reach head aims 2.2 cm from the goal on average (minimum 0.6 cm), inside the 3 cm snap. In the deterministic evaluation the policy grasps, then picks `open` (p ≈ 0.55–0.66) over `reach` (p ≈ 0.31–0.41), and repeats. The evaluation reward of about 0.33 is this loop.
+- **The critic still does not prefer the goal.** Same check as in the Run 11 diagnosis:
+
+| Checkpoint | Reach head → goal | Q(open) | Q(reach @ head) | Q(reach @ exact goal) |
+|---|---:|---:|---:|---:|
+| 25k | 15.5 cm | 46.9 | 46.7 | 45.2 |
+| 50k | 13.4 cm | 82.0 | 83.7 | 82.7 |
+| 75k | 8.1 cm | 24.1 | 23.7 | 23.3 |
+| final | 2.2 cm | 11.23 | 11.14 | 11.01 |
+
+- **Interpretation.**
+  1. **0–50k: the entropy bonus swamped the critic**, as in Run 11 (`q_mean` up to about 80, against task differences below 1).
+  2. **50–90k: Q drained** from about 80 to about 12, while the critic chased a falling target.
+  3. **Remaining blocker (hypothesis, not tested): looping looks almost free to the critic.** Grasp + open nets 0 reward. The step limit is not in the observation and truncations are bootstrapped, so "open, re-grasp, reach later" costs only about 1 − 0.99² ≈ 2% of the success value of about 11, that is about 0.2. That is the same size as the Q differences above. SB3 SAC faces the same issue but had no inflated Q to hide the difference.
+
+### Run 13: reward scale 5
+
+Run directory: `runs/run13_hybrid_1cube_rs5` (with `config.json`) · Script: `train_hybrid.py` · **stopped at 32k** of 100k steps, 4 environments, `random`, seed 0 · Wall time 0.75 h · Code: commit `26c19d8`
+
+```bash
+python youbot_pnp/scripts/train_hybrid.py --cubes 1 --variant random --envs 4 --steps 100000 \
+    --reward-scale 5 --name run13_hybrid_1cube_rs5
+```
+
+#### Design
+
+Run 12's critic could not resolve task differences against the entropy bonus. MAPLE scales the task reward by 5 in the critic target (`reward_scale=5.0` in `maple/scripts/train.py`, Table I of the paper). `HybridSAC` got a `reward_scale` argument (applied as `y = reward_scale · r + γ (1 − done) V(s')`) and `train_hybrid.py` the flags `--reward-scale` and `--tau`. Both default to the old behaviour. The logged episode rewards stay unscaled, so they are comparable with Runs 1–12. Only the reward scale differs from Run 12.
+
+Test before the run: with the same initial networks, the critic targets for reward 1 differ by exactly 4 between scale 1 and scale 5 (q_loss 44.8 against 152.5, √(152.5/2) − √(44.8/2) ≈ 4.0). A 6k-step smoke run completed and wrote both flags to `config.json`.
+
+#### Result
+
+| Steps | Eval success | Eval reward | Training success | `success_grasp` | `aff` | `q_mean` | `q_loss` | `alpha_s` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5k | 0% | −5.00 | 0% | 0.04 | 0.11 | 0 | 4 | 1.0 |
+| 10k | **50%** | **+5.38** | 20% | 0.84 | 0.70 | 11 | 12 | 4.0 |
+| 13k | — | — | 24% | 0.76 | 0.61 | 68 | 9 | 7.0 |
+| 15k | 0% | +0.15 | — | — | — | 110 | 54 | 8.8 |
+| 20k | 0% | −1.80 | 0–1% | 0.36 | 0.31 | 429 | 684 | 22 |
+| 25k | 0% | −3.28 | 0% | 0.14 | 0.23 | 960 | 2,160 | 34 |
+| 30k | 0% | −2.54 | 0% | 0.16 | 0.25 | ~1,800 | ~5,300 | 46 |
+
+The training columns are the TensorBoard values at the step shown; the 30k row shows the last logged values (32k).
+
+- **The reward scale works.** 50% evaluation success at 10k, with mean episode length 4.0, is faster than any earlier run. SB3 Run 5 had 0% at 10k and 10% at 20k; Run 12 never had any. `best_model.pt` is the 10k checkpoint. Caveat: a single evaluation of 20 episodes.
+- **Then the high-entropy phase destroyed it.**
+  1. With a five times larger task signal, the task policy wanted to commit to the good sequence, so the primitive-choice entropy fell below its target 0.97 · ln 3 (0.83–0.87 at 7–10k).
+  2. `alpha_s` rose to push it back: from 1 to 46 by 32k, with `entropy_s` pinned at 1.06.
+  3. The entropy bonus in the critic target grows with `alpha_s` (about 46 × 1.06 ≈ 49 per step), so Q inflated into the thousands and the critic error (`q_loss` about 5,300) drowned the task signal.
+  4. The actor's gradients became noise: grasp success fell from 0.84 to 0.16 and the affordance from 0.70 to 0.25. `alpha_p` also rose again (0.27 → 0.91), adding parameter noise.
+- **Why it was stopped.** The target stays at 0.97 · ln 3 until 50k, so the runaway could not stop before then, and draining Q from thousands would have taken far longer than the 40k steps it took in Run 12.
+
+### Run 14: high-entropy phase shortened to 10k
+
+Run directory: `runs/run14_hybrid_1cube_rs5_he10k` (with `config.json`) · Script: `train_hybrid.py` · **stopped at 20k** of 100k steps, 4 environments, `random`, seed 0 · Wall time 0.57 h · Code: commit `26c19d8`
+
+```bash
+python youbot_pnp/scripts/train_hybrid.py --cubes 1 --variant random --envs 4 --steps 100000 \
+    --reward-scale 5 --high-ent-steps 10000 --name run14_hybrid_1cube_rs5_he10k
+```
+
+#### Design
+
+As Run 13, but the forced high-entropy phase ends at 10k instead of 50k, before the `alpha_s` runaway (at 10k, `alpha_s` was still 4). Up to 10k the run is identical to Run 13 (same seed and settings, same 50% evaluation at 10k), so only the steps after 10k test the change.
+
+#### Result
+
+| Steps | Eval success | Eval length | Training success | Training ep. length | `q_mean` | `q_loss` | `alpha_s` | `entropy_s` | `entropy_p` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5k | 0% | 5.0 | 0% | 5.00 | 0 | 3.8 | 1.00 | — | 2.68 |
+| 10k | **50%** | 4.0 | 20% | 4.82 | 11 | 11.5 | 4.01 | 0.87 | −0.02 |
+| 13k | — | — | **65%** | — | — | — | — | 0.60 | — |
+| 15k | 0% | 5.0 | 47% | 4.43 | 53 | 1.07 | 2.29 | 0.56 | −2.40 |
+| 20k | 0% | 5.0 | **3%** | 4.97 | 57 | 0.53 | 2.08 | 0.55 | −3.80 |
+
+- **The change did what it was meant to.** `alpha_s` fell from 4.0 to 2.1, `entropy_s` settled on its new target of 0.55, and the critic stayed stable (`q_loss` 0.5 instead of Run 13's 5,300).
+- **The primitives were still executed correctly.** At 20k, grasp success was 0.97, reach success 1.00 and the affordance 0.91.
+- **But the policy stopped finishing.** Training success peaked at 65% at 13–14k and fell to 3% at 20k. Training and evaluation episodes went back to the 5-step limit, while `q_mean` crept up to 57.
+- **Diagnosis: the entropy bonus as a survival reward.** In the soft Bellman target, every further step adds the entropy bonus α_s·H_s + α_p·H_p. At 20k this is about 2.08 · 0.55 + 0.04 · (−3.8) ≈ 1.0 per step, in the same units as the scaled reward. Truncation at the step limit is bootstrapped (`done = 0`), so the critic never sees the episode end. A state that keeps going is therefore worth up to about 1.0 / (1 − 0.99) = 100, while placing the cube ends the episode with a value of about 5 · 11 = 55. To the critic, not finishing is worth more than succeeding, so `open` without placing, followed by a re-grasp, wins. This also explains part of the grasp → open loop of Runs 11 and 12.
+- **Why it was stopped.** The bonus does not go away with more steps, and with `alpha_s` held at about 2 by its target, there was nothing that would reverse the trend.
+
+### Run 15: no entropy term in the critic target
+
+Run directory: `runs/run15_hybrid_1cube_nobackup` (with `config.json`) · Script: `train_hybrid.py` · **stopped at 50k** of 100k steps, 4 environments, `random`, seed 0 · Wall time 1.11 h (fps 12.3) · Code: commit `26c19d8` plus the uncommitted `backup_entropy` change in `hybrid_sac.py` and `train_hybrid.py`
+
+```bash
+python youbot_pnp/scripts/train_hybrid.py --cubes 1 --variant random --envs 4 --steps 100000 \
+    --reward-scale 5 --high-ent-steps 10000 --no-backup-entropy --name run15_hybrid_1cube_nobackup
+```
+
+#### Design
+
+One change from Run 14: `HybridSAC` got a `backup_entropy` argument (default `True`, the old behaviour) and `train_hybrid.py` the flag `--no-backup-entropy`. With the flag, the critic target is
+
+y = 5 · r + γ (1 − done) · Σ_a π_s(a | s') · Q_targ(s', a, x_a')
+
+without the terms −α_s log π_s − α_p log π_p. This is the `backup_entropy=False` option of RLPD (Ball et al. 2023). The entropy terms stay in the actor loss and in the temperature losses, so the policy still explores, but the value of a state no longer includes future entropy. Continuing an episode then earns nothing by itself.
+
+Because the critic target differs from the first update at 5k on, the run already differs from Run 14 at 10k (30% instead of 50% evaluation success).
+
+#### Result
+
+| Steps | Eval success | Eval length | Training success | Training ep. length | `q_mean` | `q_loss` | `alpha_s` | `entropy_s` | `entropy_p` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 5k | 0% | 5.00 | 0% | 5.00 | 0 | 44 | 1.00 | — | 2.68 |
+| 10k | 30% | 4.40 | 13% | 4.86 | −54 | 57 | 4.09 | 0.88 | 0.31 |
+| 15k | 90% | 3.65 | 68% | 4.22 | 10 | 61 | 4.42 | 0.54 | −4.00 |
+| 20k | 95% | 3.10 | 87% | 3.85 | 44 | 4.4 | 3.14 | 0.55 | −4.02 |
+| 25k | **100%** | **3.00** | 88% | 3.74 | 48 | 1.2 | 2.54 | 0.55 | −3.98 |
+| 30k | **100%** | **3.00** | 87% | 3.69 | 49 | 0.67 | 2.40 | 0.55 | −3.98 |
+| 35k | **100%** | **3.00** | 90% | 3.66 | 50 | 0.46 | 2.36 | 0.55 | −3.98 |
+| 40k | **100%** | **3.00** | 85% | 3.83 | 50 | 0.33 | 2.28 | 0.55 | −3.98 |
+| 45k | **100%** | **3.00** | 82% | 3.83 | 50 | 0.25 | 2.23 | 0.55 | −3.98 |
+| 50k | **100%** | **3.00** | 83% | 3.82 | 50 | 0.20 | 2.18 | 0.55 | −3.98 |
+
+At 50k: grasp success 0.95, reach success 0.99, affordance 0.95. `best_model.pt` is the 25k checkpoint. Checkpoints `hybrid_25000_steps.pt` and `hybrid_50000_steps.pt` exist; there is no `final.pt` because the run was stopped.
+
+- **The task is solved.** Evaluation success is 100% (20/20) at all six evaluations from 25k to 50k, with mean episode length 3.00: grasp, reach, open, the shortest possible solution. SB3 SAC (Runs 5 and 6) needed 65k steps for 100%, so the hybrid trainer was about 2.6 times faster in this run.
+- **The survival-bonus diagnosis is confirmed.** The only change from Run 14 is the critic target. Run 14 lost its successes after 13k; Run 15 kept them.
+- **The critic is healthy.** `q_mean` levels off at about 50, which matches the scaled value of a successful episode (5 × about 10). It was still rising by about 0.1 per 5k steps at the end, by a smaller amount each time, unlike Run 14's creep. `q_loss` falls steadily, from 61 at 15k to 0.20 at 50k.
+- **Training success stays below 100% on purpose.** The primitive choice is sampled during training, and `entropy_s` is held at its target 0.5 · ln 3 ≈ 0.55, so about 15% of training choices remain exploratory. The deterministic evaluation policy is the one that counts.
+- **Caveats.** One seed and 20 evaluation episodes (95% lower confidence bound about 84%). The best checkpoint has not yet been evaluated on more seeds.
+
+### What Runs 12–15 show together
+
+| Run | Reward scale | High-entropy phase | Entropy in critic target | Eval success | What went wrong |
+|---|---:|---:|---|---|---|
+| SB3 Run 5 (flat SAC) | 1 | — | yes (one α) | 100% at 65k | — |
+| 12 | 1 | 0–50k | yes | 0% (training: 21% at 100k) | Task signal too weak against the entropy bonus; learning starts only at about 95k |
+| 13 | 5 | 0–50k | yes | 50% at 10k, then 0% | `alpha_s` runaway in the high-entropy phase, critic diverges |
+| 14 | 5 | 0–10k | yes | 50% at 10k, then 0% | Entropy bonus acts as a survival reward; the policy stops finishing |
+| 15 | 5 | 0–10k | **no** | **100% from 25k to 50k** | — |
+
+1. **The hybrid structure can learn the task, and faster than flat SAC.** Run 15 reached 100% at 25k against SB3's 65k.
+2. **The common cause of the three failures was the entropy bonus in the critic target.** With a weak task reward it hid the task signal (Run 12). In a long high-entropy phase it drove `alpha_s` and Q into divergence (Run 13). With a stable `alpha_s`, it still paid the policy for not ending the episode (Run 14). MAPLE keeps the term, but trains about 20 times longer with a slower critic (lr 3e-5, τ 1e-3, batch 1024, about ⅓ gradient step per sample). Why it is not affected there in the same way has not been checked.
+3. **Flat SAC was less affected** because its single entropy coefficient decays freely, so the bonus shrinks to a small fraction of the task reward.
+4. **All three changes from Run 12 are in Run 15** (reward scale 5, high-entropy phase 10k, no entropy backup). Which of the first two are still needed without the entropy backup has not been tested.
+5. Run 13 at 10k was already the fastest early learning of Runs 1–13, and Run 12's reach head learned the goal (2.2 cm) even while its primitive choice was still wrong. Both pointed to the trainer, not the policy structure, as the problem.
+
+Still open for the 1-cube trainer: evaluate `best_model.pt` on 100 unseen seeds, and repeat Run 15 with `--seed 1` and `--seed 2`.
+
+### Differences between this port and MAPLE
+
+From `maple/scripts/train.py`, `maple/launchers/robosuite_launcher.py` and Table I of the paper.
+
+| | MAPLE | `hybrid_sac.py` (Runs 11–16) |
+|---|---|---|
+| Task policy / parameter policy, separate temperatures | yes | yes |
+| Entropy targets | 0.97 · ln k, then 0.5 · ln k; 0, then −dim | identical |
+| High-entropy phase | first 600k environment steps (200 epochs of 3,000) | first 50k primitive steps (Runs 14–16: 10k) |
+| Reward scale | 5 | 1 (Runs 11–12), 5 (Runs 13–16) |
+| Entropy term in the critic target | yes | yes (Runs 11–14), no (Runs 15–16) |
+| Task reward | dense robosuite stage reward at every atomic step | potential difference per primitive (about ±0.3), +10 when all are placed |
+| Affordance | added as a bonus, λ = 3, reach τ = 0.06 m, no snap | penalty −λ(1 − aff), λ = 1, reach τ = 0.03 m, 3 cm snap |
+| lr / τ / batch / updates per sample | 3e-5 / 1e-3 / 1024 / about ⅓ | 3e-4 / 5e-3 / 256 / 1 |
+| Primitives | include an atomic primitive | grasp, reach, open |
+
+The affordance is kept as a penalty on purpose. A positive per-step bonus combined with bootstrapped truncations would make ending an episode (that is, succeeding) less attractive (the same effect that the entropy bonus had in Run 14), and a 6 cm reach radius would give full affordance at the 5 cm where Run 11's reach head stopped, removing the gradient into the 3 cm snap zone.
 
 ## Next steps
 
@@ -881,7 +1114,7 @@ The 1-cube target has been reached in one run. The priority is to confirm it and
 2. **Confirm beyond 20 episodes.** Evaluate `final.zip` (and `best_model.zip`) deterministically on at least 100 seeds that were not used for training. Target: 100/100, which gives a 95% lower bound of about 96%.
 3. **Repeat with other training seeds.** Train with `--seed 1` and `--seed 2` under the same configuration and report mean ± standard deviation. Keep the number of environments fixed within a comparison; 8 environments are about 30% faster.
 4. **Optional ablation.** Run the oracle with each fix alone (cheap). Retrain with each fix alone only if the report needs to say which one mattered.
-5. **4 cubes (`fixed_goals`).** The oracle reaches 100% (100/100 and 20/20 on the local machine †), but Runs 7–11 all ended at 0% evaluation success. Next: a longer curriculum run with success logged per k, then a lower λ, then the hybrid trainer again after checking its Q-values. See [Next experiments for 4 cubes](#next-experiments-for-4-cubes). Keep `max_steps` at 20 until the failures are understood (the oracle needs 12 steps).
+5. **4 cubes (`fixed_goals`).** The oracle reaches 100% (100/100 and 20/20 on the local machine †), but Runs 7–11 all ended at 0% evaluation success. The hybrid trainer is now fixed on 1 cube (Run 15: 100% at 25k, see [Hybrid SAC on one cube](#hybrid-sac-on-one-cube-runs-1215)). Next: the 4-cube run with the fixed trainer and the curriculum (Run 16, in progress), and depending on its result, RLPD-style oracle demonstrations. See [Next experiments for 4 cubes](#next-experiments-for-4-cubes). Keep `max_steps` at 20 until the failures are understood (the oracle needs 12 steps).
 
 **What not to change:**
 
@@ -892,7 +1125,8 @@ The 1-cube target has been reached in one run. The priority is to confirm it and
 ## Open decisions for later steps
 
 - **Fixed observation size.** `obs_dim = 9 · n_cubes + 7` changes with the number of cubes, so a 1-cube model cannot keep training on 2 or 4 cubes. The curriculum of Run 10 avoids this by keeping all 4 cubes in the scene and starting some on their goals. A fixed-size observation is only needed if trained models should carry over between tasks with different numbers of cubes.
-- **MAPLE version (plan step 6).** Implemented in Run 11 (`hybrid_sac.py`, `train_hybrid.py`). The separate entropy keeps `reach` in the mix as intended, but did not lead to success within 100k steps, and the Q-values went through a phase of overestimation. Open: whether it helps in combination with a longer curriculum run.
+- **MAPLE version (plan step 6).** Implemented in Run 11 (`hybrid_sac.py`, `train_hybrid.py`). The separate entropy keeps `reach` in the mix as intended, but did not lead to success within 100k steps. Runs 12–13 traced the Q-value overestimation to the entropy bonus in the critic target under the high-entropy schedule. With reward scale 5, a 10k high-entropy phase and no entropy term in the critic target (Run 15), it solves the 1-cube task at 25k steps, 2.6 times faster than flat SAC. This deviates from MAPLE, which keeps the entropy term, and should be stated as such. Open: whether it holds on other seeds, and whether it transfers to 4 cubes (Run 16).
+- **Demonstrations.** If the 4-cube work uses oracle demonstrations (see [Next experiments for 4 cubes](#next-experiments-for-4-cubes)), the claim becomes "RL from demonstrations". Decide whether that is acceptable for the project before investing compute in a long from-scratch run.
 - **Buffer slots for `occupied` / `swap`.** The reach affordance currently rewards only the held cube's goal. Moves to a free buffer slot need extra reach keypoints while the goal is blocked.
 
 ## Tools
