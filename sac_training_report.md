@@ -1080,6 +1080,10 @@ At 50k: grasp success 0.95, reach success 0.99, affordance 0.95. `best_model.pt`
 | 14 | 5 | 0–10k | yes | 50% at 10k, then 0% | Entropy bonus acts as a survival reward; the policy stops finishing |
 | 15 | 5 | 0–10k | **no** | **100% from 25k to 50k** | — |
 
+![Evaluation success on the 20 fixed 1-cube tasks for Runs 5, 12, 14 and 15](docs/figures/learning_curve_1cube.png)
+
+Runs 14 and 15 differ only in the entropy term in the critic target, so that pair isolates its effect. Run 12 differs from Run 15 in all three settings of the table. Run 14 was stopped at 20k steps and Run 15 at 50k.
+
 1. **The hybrid structure can learn the task, and faster than flat SAC.** Run 15 reached 100% at 25k against SB3's 65k.
 2. **The common cause of the three failures was the entropy bonus in the critic target.** With a weak task reward it hid the task signal (Run 12). In a long high-entropy phase it drove `alpha_s` and Q into divergence (Run 13). With a stable `alpha_s`, it still paid the policy for not ending the episode (Run 14). MAPLE keeps the term, but trains about 20 times longer with a slower critic (lr 3e-5, τ 1e-3, batch 1024, about ⅓ gradient step per sample). Why it is not affected there in the same way has not been checked.
 3. **Flat SAC was less affected** because its single entropy coefficient decays freely, so the bonus shrinks to a small fraction of the task reward.
