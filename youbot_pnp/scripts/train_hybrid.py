@@ -23,14 +23,14 @@ CHECKPOINT_EVERY = 25_000  # primitive steps
 LOG_EVERY = 1_000          # primitive steps
 
 
-def evaluate(agent, env, n_episodes):
-    """deterministic policy on the fixed evaluation tasks (env cycles through EVAL_SEEDS on every reset)"""
+def evaluate(agent, env, n_episodes, deterministic=True):
+    """policy on the fixed evaluation tasks (env cycles through EVAL_SEEDS on every reset)"""
     returns, lengths, successes = [], [], []
     for _ in range(n_episodes):
         obs, _ = env.reset()
         done, ret, n, info = False, 0.0, 0, {}
         while not done:
-            action, _ = agent.predict(obs, deterministic=True)
+            action, _ = agent.predict(obs, deterministic=deterministic)            
             obs, r, term, trunc, info = env.step(action)
             ret, n, done = ret + r, n + 1, term or trunc
         returns.append(ret)
@@ -83,8 +83,9 @@ def main():
     ep_returns, ep_lengths, ep_success = (collections.deque(maxlen=100) for _ in range(3))
     prim = collections.defaultdict(list)  # primitive statistics since the last log, like PrimitiveStats
     train_stats = collections.defaultdict(list)
-    evals = {"timesteps": [], "results": [], "ep_lengths": [], "successes": []}
-    best = (-1.0, -np.inf)
+    evals = {"timesteps": [], "results": [], "ep_lengths": [], "successes": [],
+             "results_stochastic": [], "ep_lengths_stochastic": [], "successes_stochastic": []}
+    best = (-1.0, -1.0, -np.inf)
     t, next_log, next_eval, next_ckpt, t0 = 0, LOG_EVERY, args.eval_every, CHECKPOINT_EVERY, time.time()
 
     while t < args.steps:
@@ -135,19 +136,24 @@ def main():
             prim.clear()
             train_stats.clear()
 
-        if t >= next_eval:
-            next_eval += args.eval_every
-            r, n, s = evaluate(agent, eval_env, len(EVAL_SEEDS))
-            for k, v in zip(evals, (t, r, n, s)):
-                evals[k].append(v)
-            np.savez(out / "evaluations.npz", **{k: np.array(v) for k, v in evals.items()})
-            writer.add_scalar("eval/success_rate", s.mean(), t)
-            writer.add_scalar("eval/mean_reward", r.mean(), t)
-            writer.add_scalar("eval/mean_ep_length", n.mean(), t)
-            print(f"  eval at {t}: success {s.mean():.2f}  reward {r.mean():.2f}  length {n.mean():.1f}", flush=True)
-            if (s.mean(), r.mean()) > best:  # success first, reward breaks ties
-                best = (s.mean(), r.mean())
-                agent.save(out / "best_model.pt")
+            if t >= next_eval:
+                next_eval += args.eval_every
+                r, n, s = evaluate(agent, eval_env, len(EVAL_SEEDS), deterministic=True)
+                rs, ns, ss = evaluate(agent, eval_env, len(EVAL_SEEDS), deterministic=False)
+                for k, v in zip(evals, (t, r, n, s, rs, ns, ss)):
+                    evals[k].append(v)
+                np.savez(out / "evaluations.npz", **{k: np.array(v) for k, v in evals.items()})
+                writer.add_scalar("eval/success_rate", s.mean(), t)
+                writer.add_scalar("eval/mean_reward", r.mean(), t)
+                writer.add_scalar("eval/mean_ep_length", n.mean(), t)
+                writer.add_scalar("eval_stochastic/success_rate", ss.mean(), t)
+                writer.add_scalar("eval_stochastic/mean_reward", rs.mean(), t)
+                writer.add_scalar("eval_stochastic/mean_ep_length", ns.mean(), t)
+                print(f"  eval at {t}: success {s.mean():.2f}  reward {r.mean():.2f}  length {n.mean():.1f}  |  "
+                    f"stochastic: success {ss.mean():.2f}  length {ns.mean():.1f}", flush=True)
+                if (s.mean(), ss.mean(), r.mean()) > best:  # deterministic success, then stochastic, then reward
+                    best = (s.mean(), ss.mean(), r.mean())
+                    agent.save(out / "best_model.pt")
 
         if t >= next_ckpt:
             next_ckpt += CHECKPOINT_EVERY
