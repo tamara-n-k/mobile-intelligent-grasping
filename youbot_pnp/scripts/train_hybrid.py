@@ -57,6 +57,8 @@ def main():
     parser.add_argument("--reward-scale", type=float, default=1.0, help="task reward scale in the critic target (MAPLE: 5)")
     parser.add_argument("--no-backup-entropy", action="store_true",
                         help="leave the entropy bonus out of the critic target (RLPD's backup_entropy=False)")
+    parser.add_argument("--time-obs", action="store_true",
+                        help="step count in the observation and time-limit truncation as terminal (Pardo et al. 2018)")
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--eval-every", type=int, default=5_000, help="primitive steps between evaluations")
     parser.add_argument("--seed", type=int, default=0)
@@ -69,10 +71,10 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / "config.json").write_text(json.dumps(vars(args), indent=2))
 
-    envs = SubprocVecEnv([make_env(args.cubes, args.variant, curriculum=args.curriculum) for _ in range(args.envs)],
-                         start_method="forkserver")
+    envs = SubprocVecEnv([make_env(args.cubes, args.variant, curriculum=args.curriculum, time_obs=args.time_obs)
+                          for _ in range(args.envs)], start_method="forkserver")
     envs.seed(args.seed)
-    eval_env = make_env(args.cubes, args.variant, seeds=EVAL_SEEDS)()
+    eval_env = make_env(args.cubes, args.variant, seeds=EVAL_SEEDS, time_obs=args.time_obs)()
     obs = envs.reset()
 
     agent = HybridSAC(obs.shape[1], lr=args.lr, tau=args.tau, batch_size=args.batch_size,
@@ -98,7 +100,7 @@ def main():
         for i, info in enumerate(infos):
             # on episode end the VecEnv has already reset: the real last observation is in the info
             real_next = info["terminal_observation"] if dones[i] else next_obs[i]
-            terminal = dones[i] and not info.get("TimeLimit.truncated", False)
+            terminal = dones[i] and (args.time_obs or not info.get("TimeLimit.truncated", False))
             agent.buffer.add(obs[i], actions[i], rewards[i], real_next, float(terminal))
 
             name = info["primitive"]

@@ -44,10 +44,10 @@ class FixedSeeds(gym.Wrapper):
         return self.env.reset(**kwargs)
 
 
-def make_env(n_cubes, variant, seeds=None, curriculum=False):
+def make_env(n_cubes, variant, seeds=None, curriculum=False, time_obs=False):
     def _init():
         ou.setLogLevel(ou.LOG_WARN)  # OMPL's C++ logger bypasses Quiet (it doesn't use Python's stdout)
-        env = Quiet(YouBotPnPEnv(n_cubes=n_cubes, variant=variant, curriculum=curriculum))
+        env = Quiet(YouBotPnPEnv(n_cubes=n_cubes, variant=variant, curriculum=curriculum, time_obs=time_obs))
         if seeds is not None:
             env = FixedSeeds(env, seeds)
         return Monitor(env)  # records episode return and length

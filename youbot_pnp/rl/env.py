@@ -23,10 +23,11 @@ OBS_LOW, OBS_HIGH = np.array([0.40, 0.00, 0.10]), np.array([1.00, 0.70, 0.60])  
 class YouBotPnPEnv(gym.Env):
     metadata = {"render_modes": []}
 
-    def __init__(self, n_cubes=1, variant="random", curriculum=False):
+    def __init__(self, n_cubes=1, variant="random", curriculum=False, time_obs=False):
         self.cubes = CUBES[:n_cubes]
         self.variant = variant
         self.curriculum = curriculum
+        self.time_obs = time_obs  # append n_steps / max_steps to the observation
         self.max_steps = 5 * n_cubes
         self.world = World()
         robot = self.world.robot
@@ -40,7 +41,7 @@ class YouBotPnPEnv(gym.Env):
         }
 
         self.action_space = spaces.Box(-1.0, 1.0, (7,), np.float32)
-        obs_dim = 9 * n_cubes + 7
+        obs_dim = 9 * n_cubes + 7 + int(time_obs)
         self.observation_space = spaces.Box(-np.inf, np.inf, (obs_dim,), np.float32)
 
     def reset(self, *, seed=None, options=None):
@@ -154,5 +155,7 @@ class YouBotPnPEnv(gym.Env):
         held = self._held_cube()
         obs += [float(c == held) for c in self.cubes]
         obs += [float(self.last_success)]
+        if self.time_obs:
+            obs += [self.n_steps / self.max_steps]  # 0 at reset, 1 when the step limit is hit
         return np.array(obs, dtype=np.float32)
 
