@@ -4,7 +4,7 @@ import numpy as np
 
 from youbot_pnp.fsm.pick_and_place_fsm import finger_contacts
 from youbot_pnp.planners.motion_planner import MotionPlanner
-from youbot_pnp.rl.primitives import Grasp, Reach, Open, REACH_SNAP
+from youbot_pnp.rl.primitives import Grasp, Reach, Open, REACH_SNAP, SNAP_TOL
 from youbot_pnp.robot.robot import FINGER_OPEN
 from youbot_pnp.scene.scene import CUBES, CUBE_HALF_SIZE, TABLE_TOP, CUBE_Z
 from youbot_pnp.tasks.pick_and_place import PickAndPlace
@@ -15,6 +15,7 @@ from youbot_pnp.rl.affordance import aff_score
 
 
 LAMBDA = 1.0
+GRASP_AFF_SCALE = 50.0  # 1/m: with snap_grasp_aff, how fast the grasp affordance drops outside the snap
 PLACE_TOL = 0.01
 WS_LOW, WS_HIGH = np.array([0.82, 0.22, CUBE_Z]), np.array([0.98, 0.48, 0.16])    # actions
 OBS_LOW, OBS_HIGH = np.array([0.40, 0.00, 0.10]), np.array([1.00, 0.70, 0.60])  # observations
@@ -23,11 +24,12 @@ OBS_LOW, OBS_HIGH = np.array([0.40, 0.00, 0.10]), np.array([1.00, 0.70, 0.60])  
 class YouBotPnPEnv(gym.Env):
     metadata = {"render_modes": []}
 
-    def __init__(self, n_cubes=1, variant="random", curriculum=False, time_obs=False):
+    def __init__(self, n_cubes=1, variant="random", curriculum=False, time_obs=False, snap_grasp_aff=False):        
         self.cubes = CUBES[:n_cubes]
         self.variant = variant
         self.curriculum = curriculum
         self.time_obs = time_obs  # append n_steps / max_steps to the observation
+        self.snap_grasp_aff = snap_grasp_aff  # grasp affordance 1 inside the snap, steep drop outside
         self.max_steps = 5 * n_cubes
         self.world = World()
         robot = self.world.robot
@@ -95,6 +97,8 @@ class YouBotPnPEnv(gym.Env):
         held = self._held_cube()
         if name == "grasp":
             keypoints = [] if held else [self.world.scene.cube_pos(c) for c in self._unplaced()]
+            if self.snap_grasp_aff:
+                return aff_score(name, target, keypoints, tol=SNAP_TOL, scale=GRASP_AFF_SCALE)
             return aff_score(name, target, keypoints)
         if name == "reach":
             if held is None:

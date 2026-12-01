@@ -59,6 +59,8 @@ def main():
                         help="leave the entropy bonus out of the critic target (RLPD's backup_entropy=False)")
     parser.add_argument("--time-obs", action="store_true",
                         help="step count in the observation and time-limit truncation as terminal (Pardo et al. 2018)")
+    parser.add_argument("--snap-grasp-aff", action="store_true",
+                        help="grasp affordance 1 inside the 2 cm snap and a steep drop outside (instead of 5 mm, 10/m)")
     parser.add_argument("--batch-size", type=int, default=256)
     parser.add_argument("--eval-every", type=int, default=5_000, help="primitive steps between evaluations")
     parser.add_argument("--seed", type=int, default=0)
@@ -71,10 +73,12 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / "config.json").write_text(json.dumps(vars(args), indent=2))
 
-    envs = SubprocVecEnv([make_env(args.cubes, args.variant, curriculum=args.curriculum, time_obs=args.time_obs)
-                          for _ in range(args.envs)], start_method="forkserver")
+    envs = SubprocVecEnv([make_env(args.cubes, args.variant, curriculum=args.curriculum, time_obs=args.time_obs,
+                                   snap_grasp_aff=args.snap_grasp_aff) for _ in range(args.envs)],
+                         start_method="forkserver")
     envs.seed(args.seed)
-    eval_env = make_env(args.cubes, args.variant, seeds=EVAL_SEEDS, time_obs=args.time_obs)()
+    eval_env = make_env(args.cubes, args.variant, seeds=EVAL_SEEDS, time_obs=args.time_obs,
+                        snap_grasp_aff=args.snap_grasp_aff)()
     obs = envs.reset()
 
     agent = HybridSAC(obs.shape[1], lr=args.lr, tau=args.tau, batch_size=args.batch_size,
