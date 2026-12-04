@@ -15,6 +15,8 @@ from youbot_pnp.rl.hybrid_sac import HybridSAC
 from youbot_pnp.scene.scene import CUBE_HALF_SIZE
 from youbot_pnp.utils.viewer_utils import GOAL_ALPHA, geom_rgba, set_fixed_camera, show_goals
 
+import json
+import pathlib
 
 def main():
     parser = argparse.ArgumentParser()
@@ -26,7 +28,10 @@ def main():
     args = parser.parse_args()
 
     ou.setLogLevel(ou.LOG_WARN)
-    env = YouBotPnPEnv(n_cubes=args.cubes, variant=args.variant)
+    config_file = pathlib.Path(args.model).parent / "config.json"  # written by the training script
+    config = json.loads(config_file.read_text()) if config_file.exists() else {}
+    env = YouBotPnPEnv(n_cubes=args.cubes, variant=args.variant, time_obs=config.get("time_obs", False),
+                       snap_grasp_aff=config.get("snap_grasp_aff", False))
     if args.model.endswith(".pt"):  # saved by train_hybrid.py; predict() has the same signature as SB3's
         model = HybridSAC.load(args.model)
     else:
