@@ -8,7 +8,10 @@ One RL step is one whole primitive, not one physics step.
 
 
 
-https://github.com/user-attachments/assets/a39ced65-1e31-4e51-904d-ae723230f4c9
+
+
+https://github.com/user-attachments/assets/951c08cd-99cb-4f21-9d58-28c5ff7a0dbd
+
 
 
 ## Results so far
