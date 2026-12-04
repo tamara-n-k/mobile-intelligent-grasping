@@ -14,6 +14,7 @@ One RL step is one whole primitive, not one physics step.
 
 https://github.com/user-attachments/assets/951c08cd-99cb-4f21-9d58-28c5ff7a0dbd
 
+*The learned MAPLE-style hybrid policy (Run 18) placing four cubes on a held-out evaluation task in 12 primitives, at 2× speed. The transparent cubes mark the goals.*
 
 
 ## Results so far
