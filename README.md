@@ -1,5 +1,7 @@
 # MAPLE on a KUKA youBot: learning which primitive to run next
 
+By Tamara Kraus and Marina Antolínez
+
 A KUKA youBot does tabletop pick-and-place with 18 mm cubes in MuJoCo. This repository
 adapts [MAPLE](https://arxiv.org/abs/2110.03655) (Nasiriany, Liu, Zhu, ICRA 2022): instead of
 a hand-written state machine, a policy chooses at every step which parameterized primitive
@@ -19,7 +21,7 @@ https://github.com/user-attachments/assets/951c08cd-99cb-4f21-9d58-28c5ff7a0dbd
 | Task | Scripted oracle | Learned policy (deterministic) |
 |---|---:|---:|
 | 1 cube, random start and goal | 100% after env fixes | **100%** (20/20 eval tasks): flat SB3 SAC after 100k primitive steps, MAPLE-style hybrid SAC after 25k |
-| 4 cubes, fixed goals | 100/100 | **78%** on 100 tasks (150k steps); up to 90% on the 20 eval tasks (300k run) |
+| 4 cubes, fixed goals | 100/100 | **78%** on 100 tasks (MAPLE-style hybrid SAC, 150k steps); training longer did not improve it |
 
 The four-cube task took most of the work. Each primitive succeeds reliably and the oracle
 solves every task, but for a long time no policy learned the sequence:
