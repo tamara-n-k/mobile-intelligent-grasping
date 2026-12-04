@@ -1,6 +1,6 @@
 # SAC training on 1 cube: results and next steps
 
-Status as of 2026-11-28. Plan steps 5 ("training, quick version") and 6 ("training, MAPLE version") in [maple_adaptation_plan.md](maple_adaptation_plan.md).
+Status as of 2026-12-02. Plan steps 5 ("training, quick version") and 6 ("training, MAPLE version") in [maple_adaptation_plan.md](maple_adaptation_plan.md).
 
 ## Summary
 
@@ -10,6 +10,8 @@ Status as of 2026-11-28. Plan steps 5 ("training, quick version") and 6 ("traini
 - **How we got here.** After Run 3 (70%), the hypothesis was that primitive-level changes would close the gap to full-task success. Changing primitives and `env.py` together dropped success to 35% (Run 4). Each change was then tested on its own (B: Reach, C: Open, D: both) and all stayed at exactly the baseline's 70%, so the primitive-level checks were not what mattered. The next question was whether the environment capped what any policy can achieve, which led to the oracle and to the two environment fixes. See [How we got here](#how-we-got-here-from-primitive-changes-to-the-oracle).
 - **4 cubes with fixed goals (Runs 7–11).** A new variant, `fixed_goals`, gives every cube its own fixed destination and random start positions. The oracle solves it (100/100), but no run has learned it: **0% evaluation success in all five runs.** In Runs 7 and 8 (100k and 500k steps) the policy never chose `reach` and alternated `grasp` and `open`. Three changes were then tested one after another, each for 100k steps: a reach snap to the goal (Run 9), a curriculum in which training episodes start with only 1–4 cubes left to place (Run 10), and a port of MAPLE's hybrid policy and trainer with a separate entropy for the primitive choice (Run 11). None of them reached evaluation success. Run 10 is the only run with a clear trend: the share of `reach` rose to 0.46 in the last training logs and 11% of the (partly easier) training episodes were solved, so it may simply be too short. See [Four cubes with fixed goals](#four-cubes-with-fixed-goals-runs-711). A diagnosis of the Run 11 policy after training showed that its critic rates "reach onto the exact goal" *below* `open` in held states: the successful sequence was almost never in the replay buffer.
 - **Hybrid SAC on 1 cube (Runs 12–15).** To separate trainer problems from 4-cube problems, the hybrid trainer was run on the 1-cube task that SB3 solves. With MAPLE's entropy schedule and reward scale 1 (Run 12), it reached **0% evaluation success in 100k steps**; training success only began at about 95k. With reward scale 5 (Run 13) it reached **50% evaluation success at 10k steps**, faster than any earlier run, then collapsed: the forced high-entropy phase drove `alpha_s` from 1 to 46 and the mean Q-value to about 1,800, and grasp success fell from 0.84 to 0.16. Shortening the high-entropy phase to 10k steps (Run 14) kept the critic stable, but the policy then stopped finishing episodes (training success 65% at 13k, 3% at 20k): the entropy bonus in the critic target acted as a reward for staying alive. **With the entropy term removed from the critic target (Run 15), the hybrid trainer reached 100% evaluation success at 25k steps and held it at every evaluation up to 50k**, with the optimal episode length of 3. SB3 needed 65k steps. All three failures came from the entropy bonus in the critic target, not from the hybrid policy structure. See [Hybrid SAC on one cube](#hybrid-sac-on-one-cube-runs-1215).
+- **4 cubes with the fixed hybrid trainer (Run 16).** With Run 15's settings and the curriculum, training success rose to 74% in 150k steps, and the stochastic policy solves **42% of full 4-cube tasks** (100 tasks), the first 4-cube successes of any run, without demonstrations. The deterministic evaluation stays at 0%: wasted steps become loops that last until the step limit. A step-by-step analysis found two causes: grasp targets just outside the 2 cm snap, which the affordance hardly penalises (35 of 58 failures), and repeated reaches at the goal instead of `open` (22 of 58). No cube was lost, and no grasp inside the snap failed. Next: the step count in the observation (Run 17), then a grasp affordance matched to the snap (Run 18). See [Run 16](#run-16-4-cubes-fixed-trainer-curriculum).
+- **4 cubes: step count and snap-matched grasp affordance (Runs 17 and 18).** With the step count in the observation and truncation as terminal (Run 17), the reach-repeat loops largely disappeared and the deterministic policy solves **57% of 100 full 4-cube tasks**. With a grasp affordance that is 1 inside the snap and drops steeply outside (Run 18), it solves **78% deterministically** (17/20 evaluation tasks, 85% at the last evaluation), with 14.1 steps per success and no cube lost. Most remaining failures are loops of grasps aimed between two neighbouring cubes: the unimodal parameter head averages between equally good cubes, and never misses when only one cube is left. Widening the grasp snap to 3.5 cm raises the same policy to 90% without retraining. Next: a wider snap or an object-centric grasp, and a longer run. See [Runs 17 and 18](#run-17-step-count-in-the-observation).
 - **Primitive modifications (B, C, D, Run 4).** Reach verification (B), the Open held-object check (C) and their combination (D) all finished at 70%, and a larger combined implementation (Run 4) reached only 35%. These runs used the old environment, so their negative result applies to it. The original `primitives.py`, `env.py` and `check_primitives.py` were restored from commit `5cd8bda`.
 - **Caveats.** One training seed and 20 evaluation episodes. With 20/20 successes the 95% lower confidence bound is about 84%. Confirm with more evaluation seeds and additional training seeds before claiming a perfect result (see [Next steps](#next-steps)).
 
@@ -900,15 +902,21 @@ What the five runs show together:
 
 In this order, one change at a time:
 
-*Updated after Runs 12–15.* The Q-value overestimation of item 3 in the earlier list has been checked and explained (see [Hybrid SAC on one cube](#hybrid-sac-on-one-cube-runs-1215)). The order is now:
+*Updated after Run 16.* The Q-value overestimation of item 3 in the earlier list has been checked and explained (see [Hybrid SAC on one cube](#hybrid-sac-on-one-cube-runs-1215)). The order is now:
 
 1. ~~**Make the hybrid trainer stable on 1 cube first.**~~ Done: Run 15 (no entropy term in the critic target) reached 100% at 25k.
-2. **4 cubes with the fixed trainer, without demonstrations** (Run 16, in progress, see [Run 16](#run-16-4-cubes-with-the-fixed-trainer-in-progress)). Run 11 used the broken trainer, so it is not a valid from-scratch baseline. This run is that baseline, and it decides whether item 3 is needed.
-3. **Oracle demonstrations in the replay buffer, RLPD-style** (Ball et al. 2023): a separate demonstration buffer filled by `check_oracle.py`'s `oracle_step` through `env.step()`, 50% of every batch drawn from it, and LayerNorm in the critic. Proposed with **single-placement demonstrations** (k = 1 episodes), so that RL still has to learn to chain the four placements. This changes the claim from "learned from scratch" to "RL from demonstrations"; a behaviour-cloning baseline on the same demonstrations is needed to show what RL adds. If it is not enough, add Nair et al.'s (2018) Q-filtered behaviour-cloning term to the actor loss.
-4. **If Run 16 is close but too slow:** a longer 4-cube curriculum run (200k+ steps), possibly with the step count `n_steps / max_steps` in the observation.
-5. **A lower affordance weight λ (0.1–0.2)** remains an option, so that a random reach costs about −0.07 to −0.13 instead of −0.66.
+2. ~~**4 cubes with the fixed trainer, without demonstrations.**~~ Done: Run 16 solves 42% of full 4-cube tasks with the stochastic policy, but 0% deterministically, because of grasp misses just outside the snap and repeated reaches (see [Run 16](#run-16-4-cubes-fixed-trainer-curriculum)).
+3. ~~**Run 17: step count in the observation, truncation as terminal.**~~ Done: deterministic 57% on 100 tasks, reach-repeat loops mostly gone (see [Run 17](#run-17-step-count-in-the-observation)).
+4. ~~**Run 18: grasp affordance matched to the snap.**~~ Done: deterministic 78% on 100 tasks. The remaining grasp misses aim between two cubes (see [Run 18](#run-18-grasp-affordance-matched-to-the-snap)).
+5. **Against the averaged grasp targets** (*added after Run 18*), in order of cost:
+   - **Wider grasp snap (3.5 cm)**, as an env option, retrained. The what-if test gives 90% deterministic without retraining. It hides the averaging rather than solving it.
+   - ~~**Run 18's settings for 300k steps.**~~ Done (Run 19): peaks at 84% deterministic (mean over 150–200k), then declines slightly to 72% over 250–300k. Longer training alone does not remove the averaging (see [Run 19](#run-19-run-18s-settings-for-300k-steps)).
+   - **Object-centric grasp:** the discrete head chooses the cube (grasp becomes 4 discrete options, plus `reach` and `open`), and the continuous parameters become an offset and yaw relative to that cube. The choice between equally good cubes then moves into the categorical policy, which can represent several modes. This matters more for `occupied` and `swap`, where the order counts. It deviates further from MAPLE's purely parametric primitives.
+6. **A placement bonus** if reach repeats remain: today `open` at the goal earns only +0.25, because a held cube at its goal already has potential 0.75. After Run 18 they cause 4 of 22 deterministic failures.
+7. **Oracle demonstrations in the replay buffer, RLPD-style** (now only to speed up learning: Run 16 shows that the placements can be chained without them) (Ball et al. 2023): a separate demonstration buffer filled by `check_oracle.py`'s `oracle_step` through `env.step()`, 50% of every batch drawn from it, and LayerNorm in the critic. Proposed with **single-placement demonstrations** (k = 1 episodes), so that RL still has to learn to chain the four placements. This changes the claim from "learned from scratch" to "RL from demonstrations"; a behaviour-cloning baseline on the same demonstrations is needed to show what RL adds. If it is not enough, add Nair et al.'s (2018) Q-filtered behaviour-cloning term to the actor loss.
+8. **A lower affordance weight λ (0.1–0.2)** remains an option, so that a random reach costs about −0.07 to −0.13 instead of −0.66.
 
-Why demonstrations were proposed rather than more tuning (written before Runs 14–15; Run 16 tests whether it still holds with the fixed trainer): across Runs 7–11 (about 900k primitive steps), no 4-cube episode was solved, even in training, and the Run 11 critic rates the correct reach below `open` because it never saw it succeed. A better-tuned critic learns faster from the transitions it gets, but does not create the missing ones. The literature points the same way: Nair et al. (2018) could not solve placing 6 blocks with RL and hindsight relabelling alone, and Li et al. (2020) report that curricula fail with plain MLP policies because nothing transfers from one object to the next.
+Why demonstrations were proposed rather than more tuning (written before Runs 14–16; Run 16 showed that with the fixed trainer the placements are chained without demonstrations, so this argument applied to the broken trainer): across Runs 7–11 (about 900k primitive steps), no 4-cube episode was solved, even in training, and the Run 11 critic rates the correct reach below `open` because it never saw it succeed. A better-tuned critic learns faster from the transitions it gets, but does not create the missing ones. The literature points the same way: Nair et al. (2018) could not solve placing 6 blocks with RL and hindsight relabelling alone, and Li et al. (2020) report that curricula fail with plain MLP policies because nothing transfers from one object to the next.
 
 ## Hybrid SAC on one cube (Runs 12–15)
 
@@ -1030,7 +1038,7 @@ As Run 13, but the forced high-entropy phase ends at 10k instead of 50k, before 
 
 ### Run 15: no entropy term in the critic target
 
-Run directory: `runs/run15_hybrid_1cube_nobackup` (with `config.json`) · Script: `train_hybrid.py` · **stopped at 50k** of 100k steps, 4 environments, `random`, seed 0 · Wall time 1.11 h (fps 12.3) · Code: commit `26c19d8` plus the uncommitted `backup_entropy` change in `hybrid_sac.py` and `train_hybrid.py`
+Run directory: `runs/run15_hybrid_1cube_nobackup` (with `config.json`) · Script: `train_hybrid.py` · **stopped at 50k** of 100k steps, 4 environments, `random`, seed 0 · Wall time 1.11 h (fps 12.3) · Code: commit `2a4ddc7` (the `backup_entropy` option; the run was started before it was committed)
 
 ```bash
 python youbot_pnp/scripts/train_hybrid.py --cubes 1 --variant random --envs 4 --steps 100000 \
@@ -1110,6 +1118,309 @@ From `maple/scripts/train.py`, `maple/launchers/robosuite_launcher.py` and Table
 
 The affordance is kept as a penalty on purpose. A positive per-step bonus combined with bootstrapped truncations would make ending an episode (that is, succeeding) less attractive (the same effect that the entropy bonus had in Run 14), and a 6 cm reach radius would give full affordance at the 5 cm where Run 11's reach head stopped, removing the gradient into the 3 cm snap zone.
 
+## Four cubes with the fixed hybrid trainer (Runs 16–19)
+
+### Run 16: 4 cubes, fixed trainer, curriculum
+
+Run directory: `runs/run16_hybrid_4cube_nobackup_curr` (with `config.json`) · Script: `train_hybrid.py` · 150k steps, 4 environments, `fixed_goals`, curriculum, seed 0 · Wall time 3.21 h (fps about 11–13) · Code: commit `2a4ddc7`
+
+```bash
+python youbot_pnp/scripts/train_hybrid.py --cubes 4 --variant fixed_goals --curriculum --envs 4 \
+    --steps 150000 --reward-scale 5 --high-ent-steps 10000 --no-backup-entropy \
+    --name run16_hybrid_4cube_nobackup_curr
+```
+
+#### Design
+
+Run 15's settings on the 4-cube task, with the curriculum of Run 10: every training episode starts with k = 1–4 cubes still to move (uniform), the rest already on their goals, always with the full 20-step limit. Run 11 had the entropy bonus in its critic target, so its 0% did not show whether the task or the trainer was the problem. This run is the from-scratch baseline with the fixed trainer.
+
+#### Result
+
+| Steps | Training success | Training ep. length | Eval success (deterministic) | Eval reward | `q_mean` | `q_loss` | `alpha_s` | `success_grasp` | `aff` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10k | 12% | 18.6 | 0% | −3.44 | −58 | 49 | 3.2 | 0.19 | 0.54 |
+| 30k | 20% | 17.8 | 0% | −3.06 | −10 | 75 | 2.6 | 0.25 | 0.70 |
+| 50k | 9% | 19.2 | 0% | −2.56 | 9 | 50 | 2.8 | 0.27 | 0.75 |
+| 70k | 32% | 17.0 | 0% | −1.12 | 18 | 51 | 3.0 | 0.43 | 0.84 |
+| 90k | 51% | 16.0 | 0% | −2.97 | 25 | 51 | 3.1 | 0.55 | 0.88 |
+| 110k | 63% | 14.5 | 0% | −3.19 | 33 | 38 | 3.0 | 0.51 | 0.82 |
+| 130k | 65% | 14.4 | 0% | −1.88 | 37 | 33 | 2.9 | 0.43 | 0.81 |
+| 150k | **74%** | 13.1 | **0%** | −2.12 | 40 | 29 | 2.8 | 0.55 | 0.87 |
+
+The training columns are the TensorBoard values at the nearest logged step (11k, 31k, …). All 30 deterministic evaluations were 0% with episode length 20. `best_model.pt` was therefore chosen by evaluation reward alone and is not necessarily the best policy.
+
+- **Training learned steadily.** Training success rose from 12% to 74%, episodes shortened from 18.6 to 13.1 steps, and the critic stayed stable: `q_mean` rose smoothly to 40, `q_loss` fell from 75 to 29, and `alpha_s` held at about 3 without a runaway.
+- **The two success rates measure different things.** Training episodes are curriculum tasks (on average 2.5 cubes to move) run with the stochastic policy. Evaluation uses full 4-cube tasks and the deterministic policy.
+
+#### Why the evaluation shows 0%: the deterministic policy loops
+
+`final.pt` evaluated both ways (80 curriculum tasks, seeds 20,000–20,079, and the 20 evaluation tasks):
+
+| Policy | k = 1 | k = 2 | k = 3 | k = 4 | 20 evaluation tasks |
+|---|---:|---:|---:|---:|---|
+| Deterministic (argmax π_s) | 0% | 0% | 0% | 0% | 0/20, 0.75 cubes placed per episode |
+| **Stochastic** (sampled, as in training) | **100%** | 88% | 53% | 46% | **10/20**, 3.0 cubes placed per episode |
+
+The stochastic policy chains all four placements, for example `g+ r+H r+H o+H g+ r+H r+H o+H g+ r+H o+H g+ r+H r+H o+H` (15 steps). The deterministic policy falls into loops that last until the step limit:
+
+- `g+ r+H r+H r+H …`: the cube is held at its goal and the policy reaches to the same spot again and again.
+- `g- g- g- …`: the same failing grasp, repeated.
+
+A primitive that does not change the state produces the same observation, so the argmax repeats it. The stochastic policy leaves the loop by chance, for example when it samples `open` (π_open ≈ 0.2).
+
+Choosing the primitive by argmax over the critic's Q instead of π_s also gave 0/20. On held-at-goal states, the critic barely separates `reach` and `open`, and sometimes ranks `reach` higher: Q(grasp, reach, open) = (24.5, 26.6, 27.3), (29.3, 37.7, 33.8), (39.3, 45.2, 41.3).
+
+**Why looping is nearly free for the critic.**
+
+1. Another `reach` at the goal succeeds, keeps the potential unchanged, and has affordance 1, so it is not penalised.
+2. The step count is not in the observation and truncations are bootstrapped. A wasted step therefore costs only (1 − γ)·Q ≈ 0.35, below the critic's error.
+3. `open` at the goal earns only +0.25 for the first three cubes: a held cube at its goal already has potential 0.75, a placed one 1.0. With 1 cube, `open` paid +10.25, which is why Run 15 had no loop.
+
+#### Failure analysis
+
+With `youbot_pnp/scripts/analyze_failures.py`, the stochastic `final.pt` was run on 100 full 4-cube tasks (the 20 evaluation tasks and 80 unseen ones, seeds 30,000–30,079). Every step was labelled from the state before it and its outcome.
+
+- **42/100 solved**, 5/20 on the evaluation tasks. The earlier 10/20 shows that a single stochastic evaluation of 20 episodes varies by about ±10 percentage points.
+- Successful episodes take 16.5 steps; the minimum is 12.
+- All 58 failed episodes ran to the step limit. **No cube was lost.** Most came close: 26 placed 3 cubes, 16 placed 2, 12 placed 1, 4 placed none.
+
+| Step type (failed episodes) | Per episode | Share |
+|---|---:|---:|
+| Useful | 7.9 | 40% |
+| **Grasp misses the 2 cm snap** (aimed 2–6 cm from an unplaced cube) | **6.1** | **31%** |
+| **Reach while the held cube is already at its goal** | **3.3** | **16%** |
+| `open` with an empty hand | 1.3 | 6% |
+| `reach` with an empty hand | 0.9 | 5% |
+| Other (grasp while holding, drop off the goal, reach not ending at the goal) | 0.5 | 2% |
+
+By the most frequent wasted step, the failed episodes split as follows:
+
+- **35/58: grasp misses.** 25 of them contain a loop of at least 4 identical misses.
+- **22/58: reach repeats.** 13 of them contain a loop of at least 4.
+- 1/58: open with an empty hand.
+
+Even successful episodes spend 2.4 steps per episode on reach repeats.
+
+**Grasp precision.** Distance from the grasp target to the nearest unplaced cube, for grasps with an empty hand:
+
+| | n | Median | 10th–90th percentile |
+|---|---:|---:|---:|
+| Successful grasps | 349 | 1.0 cm | 0.35–1.8 cm |
+| Failed grasps | 383 | 2.95 cm | 2.2–5.0 cm |
+
+**No grasp inside the snap failed**, so the primitive is reliable and every failure is a target just outside the 2 cm snap. The grasp affordance hardly penalises such a miss. With `AFF_TOL` = 5 mm and `AFF_SCALE` = 10/m, a grasp aimed 3 cm away still scores aff ≈ 0.76 (penalty −0.34 including the failure term), against 0.86 for a successful grasp at 1.9 cm. The score falls by only about 0.1 per cm.
+
+The reach affordance, by contrast, uses the snap radius as its tolerance (`tol = REACH_SNAP`), and reach almost never ends off the goal (13 steps in 100 episodes). The parameter-entropy target of −4 also leaves about 1 cm of sampling noise per axis during training, half the snap radius.
+
+#### Conclusions
+
+1. **The 4-cube task is learnable from scratch with the fixed trainer.** Run 16 is the first run that solves full 4-cube tasks (42% stochastic), without demonstrations. Runs 7–11 never solved one, even in training.
+2. **The remaining problem is wasted steps, not missing skills.** All primitives work, no cube is lost, and failed episodes run out of steps with 2–3 cubes placed.
+3. **Two causes, in order of size:** grasp targets just outside the snap (35 of 58 failures), and repeated reaches at the goal instead of `open` (22 of 58).
+4. **The deterministic evaluation turns each waste into a permanent loop**, so it reports 0% for a policy that solves 42% stochastically. `train_hybrid.py` now logs a stochastic evaluation next to the deterministic one (`eval_stochastic/`, commit `11a1e1c`). The deterministic success rate stays the main result.
+
+### Run 17: step count in the observation
+
+Run directory: `runs/run17_hybrid_4cube_timeobs` (with `config.json`) · Script: `train_hybrid.py` · 150k steps, 4 environments, `fixed_goals`, curriculum, seed 0 · Wall time about 3.5 h (fps 12.1) · Code: commit `df94458`
+
+```bash
+python youbot_pnp/scripts/train_hybrid.py --cubes 4 --variant fixed_goals --curriculum --envs 4 \
+    --steps 150000 --reward-scale 5 --high-ent-steps 10000 --no-backup-entropy --time-obs \
+    --name run17_hybrid_4cube_timeobs
+```
+
+#### Design
+
+Run 16 plus `--time-obs`: the observation gets `n_steps / max_steps` (0 at reset, 1 at the step limit), and time-limit truncations are stored as terminal (`done = 1`). This is the standard treatment of a task with a real time limit (Pardo et al. 2018, "Time Limits in Reinforcement Learning"). In Run 16 the critic saw an endless task in which a wasted step costs only about 0.35. With the step count, it can learn that a wasted step can cost the +10 success bonus once time runs short, and a repeated state becomes a different observation, so the deterministic policy can leave a loop.
+
+- **Confirmed if:** deterministic evaluation success rises above 0%, and fewer reach repeats appear in `analyze_failures.py`.
+- **Refuted if:** the deterministic policy still loops at 100k.
+- **Expected limit:** grasp misses remain.
+
+#### Result
+
+| Steps | Training success | Training ep. length | Eval success (det.) | Eval success (stoch.) | `q_mean` | `q_loss` | `alpha_s` | `success_grasp` | `aff` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10k | 3% | 19.8 | 0% | 0% | −29 | 10 | 3.1 | 0.23 | 0.44 |
+| 30k | 39% | 15.6 | 0% | 0% | −3 | 53 | 2.1 | 0.29 | 0.73 |
+| 50k | 48% | 14.8 | 0% | 5% | 2 | 61 | 2.3 | 0.34 | 0.75 |
+| 70k | 59% | 13.7 | 5% | 20% | 9 | 65 | 2.7 | 0.37 | 0.76 |
+| 90k | 68% | 12.9 | 25% | 25% | 13 | 65 | 3.0 | 0.46 | 0.80 |
+| 110k | 77% | 12.3 | 45% | 40% | 17 | 64 | 3.3 | 0.46 | 0.80 |
+| 130k | 84% | 11.4 | **70%** | 65% | 21 | 63 | 3.6 | 0.54 | 0.83 |
+| 150k | **88%** | 11.5 | 50% | 65% | 23 | 61 | 3.7 | 0.55 | 0.80 |
+
+Evaluations are on the 20 fixed tasks. The first deterministic success came at 55k (15%); from 80k on, every evaluation was between 25% and 70%.
+
+- **The hypothesis is confirmed.** Deterministic evaluation went from 0% at every one of Run 16's 30 evaluations to up to 70%. Training success (88%) and episode length (11.5, curriculum tasks) are also better than Run 16 (74%, 13.1).
+- **`q_mean` is lower than in Run 16 (23 against 40).** This is expected: truncations are no longer bootstrapped, so a state near the step limit has a low value.
+- **The curve flattens after about 110k** (45–70% deterministic).
+
+`analyze_failures.py` on `final.pt`, 100 full 4-cube tasks (the 20 evaluation tasks and seeds 30,000–30,079):
+
+| | Run 16 stochastic | Run 17 stochastic | Run 17 deterministic |
+|---|---:|---:|---:|
+| Solved | 42% | 59% | **57%** |
+| On the 20 evaluation tasks | 5/20 | 11/20 | 10/20 |
+| Steps per successful episode (minimum 12) | 16.5 | 15.3 | 17.0 |
+| Cubes lost | 0 | 0 | 0 |
+| Grasp misses (2–6 cm) per failed episode | 6.1 | 7.1 | **13.5** |
+| Reach repeats per failed episode | 3.3 | 1.5 | 1.1 |
+
+- **The deterministic policy no longer stays in reach-repeat loops.** Only 3 of 43 deterministic failures are reach-repeat loops. Successful deterministic episodes still contain 2.9 reach repeats each, but the policy then opens.
+- **Grasp misses are now the main cause.** 39 of 43 deterministic failures contain a loop of at least 4 identical grasp misses, often 10–20 in a row. The targets are again 2.2–4.8 cm from the cube (median 2.7 cm).
+- **Deterministic and stochastic now solve about the same share** (57% and 59%), so the 0% of Run 16 was the reach loop, not a lack of skill.
+
+### Run 18: grasp affordance matched to the snap
+
+Run directory: `runs/run18_hybrid_4cube_timeobs_snapaff` (with `config.json`) · Script: `train_hybrid.py` · 150k steps, 4 environments, `fixed_goals`, curriculum, seed 0 · Wall time about 3.5 h (fps 12.0) · Code: commit `5902800`
+
+```bash
+python youbot_pnp/scripts/train_hybrid.py --cubes 4 --variant fixed_goals --curriculum --envs 4 \
+    --steps 150000 --reward-scale 5 --high-ent-steps 10000 --no-backup-entropy --time-obs --snap-grasp-aff \
+    --name run18_hybrid_4cube_timeobs_snapaff
+```
+
+#### Design
+
+Run 17 plus `--snap-grasp-aff`: the grasp affordance is 1 inside the 2 cm snap and drops steeply outside (`tol = SNAP_TOL`, scale `GRASP_AFF_SCALE` = 50/m, instead of `AFF_TOL` = 5 mm and `AFF_SCALE` = 10/m). The reach affordance already used its snap radius as tolerance.
+
+| Distance to the nearest unplaced cube | ≤ 2 cm | 3 cm | 4 cm | 5 cm |
+|---|---:|---:|---:|---:|
+| aff before (Runs 16–17) | 0.85–1.0 | 0.76 | 0.66 | 0.58 |
+| aff in Run 18 | **1.0** | **0.54** | **0.24** | **0.09** |
+
+A miss at 3 cm now costs about −0.56 instead of −0.34 (before reward scaling), and a successful grasp anywhere inside the snap is no longer penalised. Targets the grasp misses.
+
+#### Result
+
+| Steps | Training success | Training ep. length | Eval success (det.) | Eval success (stoch.) | `q_mean` | `q_loss` | `alpha_s` | `success_grasp` | `aff` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10k | 2% | 19.8 | 0% | 0% | −36 | 11 | 3.7 | 0.27 | 0.34 |
+| 30k | 18% | 18.7 | 0% | 0% | −12 | 42 | 2.2 | 0.39 | 0.80 |
+| 50k | 45% | 15.1 | 0% | 10% | −2 | 65 | 2.3 | 0.34 | 0.70 |
+| 70k | 54% | 13.5 | 15% | 15% | 6 | 77 | 2.5 | 0.44 | 0.71 |
+| 90k | 75% | 11.9 | 35% | 50% | 11 | 81 | 2.8 | 0.54 | 0.80 |
+| 110k | 85% | 11.6 | 40% | 60% | 16 | 75 | 3.2 | 0.68 | 0.86 |
+| 130k | 90% | 10.6 | 65% | 80% | 22 | 67 | 3.4 | 0.66 | 0.86 |
+| 150k | 85% | 12.2 | **85%** | **80%** | 27 | 59 | 3.4 | 0.61 | 0.83 |
+
+`aff` is not comparable with Runs 16–17, because the grasp affordance is defined differently. The last five deterministic evaluations were 75%, 65%, 55%, 60% and 85%, so the curve had not flattened at 150k. `best_model.pt` is the 150k model.
+
+`analyze_failures.py` on `final.pt`, the same 100 tasks:
+
+| | Run 17 det. | Run 18 stochastic | **Run 18 deterministic** |
+|---|---:|---:|---:|
+| Solved | 57% | 80% | **78%** |
+| On the 20 evaluation tasks | 10/20 | 15/20 | **17/20** |
+| Steps per successful episode (minimum 12) | 17.0 | 15.2 | **14.1** |
+| Cubes lost | 0 | 0 | 0 |
+| Median distance of successful grasps | 0.86 cm | 0.82 cm | 0.77 cm |
+| Grasp misses (2–6 cm) per failed episode | 13.5 | 8.4 | 12.5 |
+| Reach repeats per failed episode | 1.1 | 0.9 | 2.3 |
+
+- **The best 4-cube result so far:** 78% deterministic on 100 tasks (95% confidence interval about 69–85%), and 85% at the last evaluation on the 20 fixed tasks.
+- **Grasps are more precise and episodes shorter.** Successful deterministic episodes take 14.1 steps; 2 of the 12 extra steps over the minimum are reach repeats (1.8 per episode), which no longer prevent success.
+- **The remaining failures are still grasp-miss loops.** Of 22 deterministic failures, 18 are loops of at least 4 identical grasp misses (median 2.9 cm from the cube), and 4 are reach-repeat loops. No grasp inside the snap failed, and no cube was lost.
+
+#### Where the missed grasps aim
+
+A second analysis recorded the target of every grasp with an empty hand, together with the positions of all cubes (`final.pt`, the same 100 tasks; script in the scratchpad, not in the repo). In `fixed_goals`, the four cubes always start in the row x = 0.93, in slots 6 cm apart in y (±1 cm jitter).
+
+| Deterministic | Successful grasps (n = 350) | Near misses, 2–6 cm (n = 292) |
+|---|---|---|
+| Error in x (mean ± sd) | −0.1 ± 0.5 cm | −0.2 ± 0.6 cm |
+| Error in y (sd) | 0.9 cm | **3.3 cm** |
+| Misses where the y error is the larger one | – | **100%** |
+| Distance to the nearest cube (median) | 0.8 cm | 2.9 cm |
+| Distance to the midpoint of the two nearest unplaced cubes (median) | 3.0 cm | **1.1 cm** |
+| Unplaced cubes at the time of the grasp | 1–4, evenly | 3 or 4 (85%), 2 (13%), **never 1** |
+| Change of the target between repeated misses (median) | – | 0.08 cm |
+
+1. **The misses are purely along the slot row.** The x error is as small as for a successful grasp.
+2. **The target lies near the midpoint between two neighbouring cubes.** That is why the misses are about 3 cm from a cube: half the slot spacing.
+3. **With one cube left, the policy never misses.** The error appears only when it has to choose between several cubes.
+4. **No cube, slot or x position stands out**, and the sign of the y error follows the neighbouring slot (a cube at y = 0.26 is missed towards +y, one at y = 0.38 mostly towards 0.32). So it is not an offset in the observation or its normalisation.
+5. **The deterministic loop is explained:** a miss does not move the robot, so the next observation differs only in `last_success` and the step count, and the mean target moves by less than a millimetre.
+
+**Interpretation.** In `fixed_goals` any order of the cubes is equally good, so the critic's Q over the grasp position has a peak at every unplaced cube. The parameter head is a single tanh-Gaussian with one mode: when it cannot decide which cube comes next, its mean ends up between two peaks. This is a known limitation of unimodal SAC actors on multimodal Q. The stochastic policy leaves such a state only by sampling.
+
+**What-if test, no retraining.** The same `final.pt` was evaluated with the grasp snap widened from 2 to 3.5 cm (still unambiguous, since slots are 6 cm apart and the grasp snaps to the nearest cube):
+
+| Run 18 `final.pt`, 100 tasks | Snap 2 cm | Snap 3.5 cm |
+|---|---:|---:|
+| Deterministic | 78% (17/20 eval tasks) | **90%** (19/20) |
+| Stochastic | 80% | 86% |
+
+With the wider snap, 5 of the 10 remaining deterministic failures are reach-repeat loops and 4 are grasp misses.
+
+### Run 19: Run 18's settings for 300k steps
+
+Run directory: `runs/run19_hybrid_4cube_timeobs_snapaff_300k` (with `config.json`, log `runs/run19.log`) · Script: `train_hybrid.py` · 300k steps, 4 environments, `fixed_goals`, curriculum, seed 0 · Wall time about 7.4 h (fps 11.4) · Code: commit `5902800`
+
+```bash
+python youbot_pnp/scripts/train_hybrid.py --cubes 4 --variant fixed_goals --curriculum --envs 4 \
+    --steps 300000 --reward-scale 5 --high-ent-steps 10000 --no-backup-entropy --time-obs --snap-grasp-aff \
+    --name run19_hybrid_4cube_timeobs_snapaff_300k
+```
+
+#### Design
+
+Run 18 unchanged, but twice as long. Run 18's curve was still rising at 150k, and with more training the actor might learn a tie-break between equally good cubes, which would remove the grasps aimed between two cubes (item 5 of [Next experiments for 4 cubes](#next-experiments-for-4-cubes)).
+
+- **Confirmed if:** deterministic evaluation success keeps rising after 150k and settles above Run 18's 85%.
+- **Refuted if:** it plateaus at Run 18's level.
+
+**Not an independent seed.** Run 19 uses the same seed as Run 18, and its TensorBoard values at 10k and 30k are identical to Run 18's. The two runs diverge only from about 50k (training success 47% against 45%), because multi-process rollouts are not bit-reproducible. Run 19 is therefore a rerun of Run 18 rather than a second seed, and the first 150k of both runs show how much the result varies from that divergence alone.
+
+#### Result
+
+| Steps | Training success | Training ep. length | Eval success (det.) | Eval success (stoch.) | `q_mean` | `q_loss` | `alpha_s` | `success_grasp` | `aff` |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10k | 2% | 19.8 | 0% | 0% | −36 | 11 | 3.7 | 0.27 | 0.34 |
+| 50k | 47% | 15.1 | 0% | 10% | −2 | 64 | 2.4 | 0.35 | 0.68 |
+| 90k | 67% | 12.6 | 40% | 35% | 12 | 82 | 2.8 | 0.60 | 0.82 |
+| 130k | 84% | 12.2 | 65% | 75% | 21 | 68 | 3.3 | 0.53 | 0.79 |
+| 150k | 82% | 11.7 | 80% | 80% | 26 | 59 | 3.4 | 0.61 | 0.83 |
+| 170k | 92% | 11.2 | 85% | 85% | 30 | 51 | 3.4 | 0.66 | 0.86 |
+| 210k | 89% | 11.9 | 75% | 90% | 35 | 41 | 3.3 | 0.58 | 0.83 |
+| 250k | 96% | 10.3 | 70% | 90% | 37 | 33 | 3.1 | 0.74 | 0.87 |
+| 290k | 92% | 11.6 | 65% | 80% | 40 | 26 | 2.9 | 0.66 | 0.87 |
+| 300k | 90% | 10.7 | **85%** | 75% | 40 | 24 | 2.8 | 0.64 | 0.83 |
+
+Evaluations are on the 20 fixed tasks. A single evaluation varies by about ±10 percentage points, so the table is easier to read as means over blocks of 10 evaluations (every 5k steps):
+
+| Evaluations in | 100–150k | 150–200k | 200–250k | 250–300k |
+|---|---:|---:|---:|---:|
+| Deterministic, mean | 60% (Run 18: 62%) | **84%** | 79% | 72% |
+| Stochastic, mean | 65% (Run 18: 66%) | **88%** | 84% | 78% |
+
+The best evaluation was 90% deterministic, at 165k (stochastic also 90%) and at 230k (stochastic 80%). `best_model.pt` is the 165k model (selection: deterministic success, then stochastic, then reward).
+
+- **Longer training helped up to about 200k, then slightly declined.** The deterministic mean rose from 60% (100–150k) to 84% (150–200k), then fell to 72% in the last 50k. The hypothesis "keeps rising" is therefore only partly confirmed: the plateau lies at about 80–85%, about the level of Run 18's final evaluation, not above it.
+- **The training metrics keep improving while the evaluation falls.** In the last 100k, training success rises to 90–96%, training episodes shorten to about 10.5 steps, `q_loss` falls from 41 to 24, and `q_mean` levels off at 40. Training uses curriculum tasks (on average 2.5 cubes to move) and the stochastic policy. The gap suggests that the policy improves on the shorter curriculum tasks rather than on full 4-cube tasks, but with one run and ±10 points per evaluation, the decline after 200k may also be noise.
+- **The first 150k agree with Run 18.** Both runs average 60–62% deterministic over 100–150k. Run 18's final 85% at 150k was at the upper end of that range.
+- **Deterministic episodes became shorter** (evaluation length 16–17 steps at 150–200k, 14–15 at 250–300k), so the policy wastes fewer steps when it succeeds.
+
+`analyze_failures.py` has not yet been run on Run 19. It would show whether the grasps aimed between two cubes are still the main failure at 300k, which decides whether a longer run can replace the object-centric grasp.
+
+### What Runs 16–19 show together
+
+| | Run 16 | Run 17 (+ time-obs) | Run 18 (+ snap affordance) | Run 19 (Run 18, 300k) |
+|---|---:|---:|---:|---:|
+| Eval at 150k, deterministic (20 tasks) | 0% | 50% (best 70%) | **85%** | 80% |
+| Eval at 150k, stochastic (20 tasks) | – | 65% | 80% | 80% |
+| Eval at 300k, deterministic (20 tasks) | – | – | – | 85% (best 90% at 165k) |
+| Mean of the last 10 evaluations, deterministic | 0% | 54% | 62% | 72% |
+| `analyze_failures`, deterministic (100 tasks) | 0% | 57% | **78%** | not run |
+| `analyze_failures`, stochastic (100 tasks) | 42% | 59% | 80% | not run |
+| Training success at 150k (Run 19: 300k) | 74% | 88% | 85% | 82% (90%) |
+
+1. **Each of the two changes did what it was designed for.** The step count removed the reach-repeat loops; the snap-matched affordance made grasps more precise.
+2. **The remaining failure is a policy-structure problem, not a reward problem:** the unimodal parameter head averages between equally good cubes.
+3. **More training alone does not get past about 85%.** Run 19 peaks at 150–200k (84% mean) and does not improve after that.
+4. Runs 16–18 are single-seed runs, and Run 19 repeats Run 18's seed. The 20-task evaluation varies by about ±10 percentage points between neighbouring evaluations.
+
 ## Next steps
 
 The 1-cube target has been reached in one run. The priority is to confirm it and record it properly before moving on.
@@ -1118,7 +1429,7 @@ The 1-cube target has been reached in one run. The priority is to confirm it and
 2. **Confirm beyond 20 episodes.** Evaluate `final.zip` (and `best_model.zip`) deterministically on at least 100 seeds that were not used for training. Target: 100/100, which gives a 95% lower bound of about 96%.
 3. **Repeat with other training seeds.** Train with `--seed 1` and `--seed 2` under the same configuration and report mean ± standard deviation. Keep the number of environments fixed within a comparison; 8 environments are about 30% faster.
 4. **Optional ablation.** Run the oracle with each fix alone (cheap). Retrain with each fix alone only if the report needs to say which one mattered.
-5. **4 cubes (`fixed_goals`).** The oracle reaches 100% (100/100 and 20/20 on the local machine †), but Runs 7–11 all ended at 0% evaluation success. The hybrid trainer is now fixed on 1 cube (Run 15: 100% at 25k, see [Hybrid SAC on one cube](#hybrid-sac-on-one-cube-runs-1215)). Next: the 4-cube run with the fixed trainer and the curriculum (Run 16, in progress), and depending on its result, RLPD-style oracle demonstrations. See [Next experiments for 4 cubes](#next-experiments-for-4-cubes). Keep `max_steps` at 20 until the failures are understood (the oracle needs 12 steps).
+5. **4 cubes (`fixed_goals`).** The oracle reaches 100% (100/100 and 20/20 on the local machine †), but Runs 7–11 all ended at 0% evaluation success. The hybrid trainer is now fixed on 1 cube (Run 15: 100% at 25k, see [Hybrid SAC on one cube](#hybrid-sac-on-one-cube-runs-1215)). Run 16 (fixed trainer, curriculum, no demonstrations) solves 42% of full 4-cube tasks with the stochastic policy, but 0% deterministically, because of wasted steps that become loops. With the step count in the observation (Run 17) and a grasp affordance matched to the snap (Run 18), the deterministic policy solves 78% of 100 tasks. The remaining failures are grasps aimed between two cubes. Training twice as long (Run 19, 300k) peaks at about 84% around 150–200k and does not improve after that. Next: `analyze_failures.py` on Run 19, then a wider grasp snap or an object-centric grasp, then other seeds (seed 0 is used up: Run 19 repeats Run 18's trajectory for the first ~50k). See [Run 18](#run-18-grasp-affordance-matched-to-the-snap), [Run 19](#run-19-run-18s-settings-for-300k-steps) and [Next experiments for 4 cubes](#next-experiments-for-4-cubes). Keep `max_steps` at 20 until the failures are understood (the oracle needs 12 steps).
 
 **What not to change:**
 
@@ -1129,7 +1440,7 @@ The 1-cube target has been reached in one run. The priority is to confirm it and
 ## Open decisions for later steps
 
 - **Fixed observation size.** `obs_dim = 9 · n_cubes + 7` changes with the number of cubes, so a 1-cube model cannot keep training on 2 or 4 cubes. The curriculum of Run 10 avoids this by keeping all 4 cubes in the scene and starting some on their goals. A fixed-size observation is only needed if trained models should carry over between tasks with different numbers of cubes.
-- **MAPLE version (plan step 6).** Implemented in Run 11 (`hybrid_sac.py`, `train_hybrid.py`). The separate entropy keeps `reach` in the mix as intended, but did not lead to success within 100k steps. Runs 12–13 traced the Q-value overestimation to the entropy bonus in the critic target under the high-entropy schedule. With reward scale 5, a 10k high-entropy phase and no entropy term in the critic target (Run 15), it solves the 1-cube task at 25k steps, 2.6 times faster than flat SAC. This deviates from MAPLE, which keeps the entropy term, and should be stated as such. Open: whether it holds on other seeds, and whether it transfers to 4 cubes (Run 16).
+- **MAPLE version (plan step 6).** Implemented in Run 11 (`hybrid_sac.py`, `train_hybrid.py`). The separate entropy keeps `reach` in the mix as intended, but did not lead to success within 100k steps. Runs 12–13 traced the Q-value overestimation to the entropy bonus in the critic target under the high-entropy schedule. With reward scale 5, a 10k high-entropy phase and no entropy term in the critic target (Run 15), it solves the 1-cube task at 25k steps, 2.6 times faster than flat SAC. This deviates from MAPLE, which keeps the entropy term, and should be stated as such. Open: whether it holds on other seeds. On 4 cubes it learns to chain the placements (Run 16: 42% stochastic, 0% deterministic). With the step count in the observation and a snap-matched grasp affordance (Run 18), the deterministic policy solves 78%, and training for 300k (Run 19) does not get past about 85%. Open: whether the grasp should become object-centric (the cube chosen by the discrete head), which is a further deviation from MAPLE.
 - **Demonstrations.** If the 4-cube work uses oracle demonstrations (see [Next experiments for 4 cubes](#next-experiments-for-4-cubes)), the claim becomes "RL from demonstrations". Decide whether that is acceptable for the project before investing compute in a long from-scratch run.
 - **Buffer slots for `occupied` / `swap`.** The reach affordance currently rewards only the held cube's goal. Moves to a free buffer slot need extra reach keypoints while the goal is blocked.
 
@@ -1139,7 +1450,8 @@ The 1-cube target has been reached in one run. The priority is to confirm it and
 |---|---|
 | `youbot_pnp/scripts/train_sac.py` | Training with SB3 SAC (`--curriculum` for the k-cube curriculum); logs `eval/success_rate` and `primitives/*` (choice, success, aff) to TensorBoard |
 | `youbot_pnp/scripts/train_hybrid.py` | Training with the MAPLE-style hybrid SAC; same logs plus `train/alpha_s`, `alpha_p`, `entropy_s`, `pi_*`; writes `config.json` |
-| `youbot_pnp/scripts/watch_policy.py` | Replays a saved model in the viewer on the eval tasks and prints each primitive |
+| `youbot_pnp/scripts/watch_policy.py` | Replays a saved model in the viewer on the eval tasks and prints each primitive. Reads `time_obs` and `snap_grasp_aff` from the run's `config.json`, so it also works on Run 17 and later checkpoints |
 | `youbot_pnp/scripts/check_oracle.py` | Scripted perfect policy through `env.step()`; upper bound for any learned policy and failure diagnosis (`--cubes`, `--variant`, `--seeds`, `--first-seed`) |
 | `youbot_pnp/scripts/check_timing.py` | Wall time per primitive (plan step 1) |
+| `youbot_pnp/scripts/analyze_failures.py` | Runs a hybrid checkpoint on the eval tasks plus unseen ones, labels every step (useful, grasp miss outside the snap, reach repeat, …), and reports why episodes fail, loops and grasp precision (`--deterministic`, `--extra-seeds`, `--cubes`, `--variant`) |
 | `tensorboard --logdir runs` | Learning curves of all runs |
