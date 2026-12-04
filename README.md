@@ -13,34 +13,43 @@ https://github.com/user-attachments/assets/a39ced65-1e31-4e51-904d-ae723230f4c9
 
 ## Results so far
 
-| Task | Scripted oracle | Learned policy |
+| Task | Scripted oracle | Learned policy (deterministic) |
 |---|---:|---:|
-| 1 cube, random start and goal | 100% after env fixes | **100%** (20/20 eval tasks, SB3 SAC, 100k primitive steps) |
-| 4 cubes, fixed goals | 100/100 | **0%** in every run so far |
+| 1 cube, random start and goal | 100% after env fixes | **100%** (20/20 eval tasks): flat SB3 SAC after 100k primitive steps, MAPLE-style hybrid SAC after 25k |
+| 4 cubes, fixed goals | 100/100 | **78%** on 100 tasks (150k steps); up to 90% on the 20 eval tasks (300k run) |
 
-The four-cube result is the interesting part. Each primitive succeeds reliably (grasp success
-1.0) and the oracle solves every task, yet the policy never learns the sequence. It
-alternates `grasp` and `open` and almost never chooses `reach`. None of the following
-changed that (each 100k primitive steps, Run 8 500k):
+The four-cube task took most of the work. Each primitive succeeds reliably and the oracle
+solves every task, but for a long time no policy learned the sequence:
 
-| Run | Change | Eval success |
+| Run | Change | Deterministic success (4 cubes) |
 |---|---|---:|
-| 7, 8 | baseline SAC, then primitive fixes | 0% |
-| 9 | `reach` snaps to the goal within 3 cm (random hit rate 0.25% → ~7%) | 0% |
-| 10 | curriculum: episodes start with 1–4 cubes left to place | 0% |
-| 11 | MAPLE-style hybrid policy and trainer, separate entropy for the primitive choice | 0% |
+| 7–10 | flat SAC, primitive fixes, `reach` snap to the goal, curriculum (1–4 cubes left to place) | 0% |
+| 11 | MAPLE-style hybrid policy and trainer | 0% |
+| 16 | hybrid trainer fixed (no entropy term in the critic target), curriculum | 0% (42% stochastic) |
+| 17 | step count in the observation, time-limit truncation as terminal | 57% |
+| 18 | grasp affordance matched to the 2 cm grasp snap | **78%** |
+| 19 | Run 18 for 300k instead of 150k steps | peak ~84% (mean over 150–200k), no gain after |
 
-The skills work; long-horizon sequencing under sparse reward does not. Task variants that
-need rearrangement (`occupied`: a goal is blocked by another cube; `swap`: two cubes must
-trade places) are harder still and not yet attempted with RL.
+Success rates of Runs 17 and 18 are on 100 tasks, Run 19's on the 20 eval tasks. All runs use one seed.
+
+Three things made the difference. The fixed critic target let the hybrid trainer learn at
+all (on 1 cube first). The step count let the critic see that a wasted step can cost the
+success bonus, which broke the deterministic policy's repeat loops. And a sharper grasp
+affordance made grasps more precise. The remaining failures are grasps aimed *between* two
+cubes: any cube order is equally good, and the unimodal Gaussian parameter head averages
+between them. Next steps are a wider grasp snap or an object-centric grasp, where the
+discrete head chooses the cube, and more seeds. Task variants that need rearrangement
+(`occupied`: a goal is blocked by another cube; `swap`: two cubes must trade places) are not
+yet attempted with RL.
 Details, learning curves and failure analyses: [sac_training_report.md](sac_training_report.md).
 Design of primitives, observation, action and reward: [maple_adaptation_plan.md](maple_adaptation_plan.md).
 
 ## What is implemented
 
 - **Simulation** ([`mujoco/`](mujoco), [`youbot_pnp/robot`](youbot_pnp/robot)): youBot with
-  5-DOF arm, parallel gripper and drivable omnidirectional base; gravity and Coriolis
-  compensation; seeded task generator shared by all methods, so every method is evaluated
+  5-DOF arm, parallel gripper and omnidirectional base; gravity and Coriolis
+  compensation. The base can drive (`main.py --drive`), but the RL task keeps it locked at
+  the table and only the arm moves; seeded task generator shared by all methods, so every method is evaluated
   on identical tasks.
 - **Classical baseline** ([`youbot_pnp/fsm`](youbot_pnp/fsm), [`youbot_pnp/planners`](youbot_pnp/planners)):
   damped least-squares IK, top-down grasp sampling with collision filtering, OMPL RRTConnect,
@@ -61,8 +70,11 @@ conda env create -f environment.yml && conda activate hrl
 python youbot_pnp/scripts/main.py --variant nominal --seed 0      # FSM baseline, opens a viewer
 python youbot_pnp/scripts/check_oracle.py --cubes 4 --variant fixed_goals
 python youbot_pnp/scripts/train_sac.py --cubes 1                  # 1-cube SAC, ~2–3 h on CPU
-python youbot_pnp/scripts/train_hybrid.py --cubes 4 --variant fixed_goals --curriculum
-python youbot_pnp/scripts/watch_policy.py runs/<run>/best_model.zip
+python youbot_pnp/scripts/train_hybrid.py --cubes 4 --variant fixed_goals --curriculum --envs 4 \
+    --steps 150000 --reward-scale 5 --high-ent-steps 10000 --no-backup-entropy \
+    --time-obs --snap-grasp-aff --name my_run          # best 4-cube setup (Run 18), ~3.5 h on CPU
+python youbot_pnp/scripts/watch_policy.py runs/<run>/best_model.pt --cubes 4 --variant fixed_goals
+                                                    # .zip for SB3 SAC runs
 ```
 
 ## Setup
